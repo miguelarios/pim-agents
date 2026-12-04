@@ -274,7 +274,7 @@ Each server has its own image — `ghcr.io/miguelarios/email-mcp`, `cal-mcp` and
 ```yaml
 services:
   email-mcp:
-    image: ghcr.io/miguelarios/email-mcp:2.0.0
+    image: ghcr.io/miguelarios/email-mcp:2.1.0
     restart: unless-stopped
     env_file: email.env
     ports: ["127.0.0.1:3001:3000"]

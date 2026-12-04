@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.0 (2026-12-04)
+
+- **New `markdown` body on `send_email` and `update_draft`** (#187, #188). An agent can now send formatted email (bullets, numbered lists, bold, italics, links, headings, tables) by writing Markdown. It goes out as two parts: HTML rendered from the Markdown (GitHub-flavoured, with a single line break kept as a line break), and plain text holding the Markdown as written, for clients that do not show HTML. Before, Markdown put in `text` arrived as literal asterisks and dashes. `markdown` beside `text` or `html` is refused as `INVALID_INPUT` before any confirmation. A Markdown reply quotes the original in both parts. `text` and `html` behave as before.
+
 ## 2.0.0 (2026-11-19)
 
 - **Breaking: the time zone comes from `TZ`, and `PIM_TIMEZONE` is no longer read** (#171). `TZ` is the variable every container image takes, so one setting covers a whole stack. Rename `PIM_TIMEZONE=America/Chicago` to `TZ=America/Chicago`. A leftover `PIM_TIMEZONE` is ignored, with a one-time warning on stderr naming the `TZ` to set. An unknown `TZ` falls back to UTC.
