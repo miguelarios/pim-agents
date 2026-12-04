@@ -315,6 +315,23 @@ describe("update_draft", () => {
     });
   });
 
+  it("replaces the body from markdown with an HTML part and a plain-text part", async () => {
+    const result = await call({ uid: 7, markdown: "Updated:\n\n- **new** date" });
+
+    expect(result.isError).toBeFalsy();
+    const mail = await saved();
+    expect(mail.text?.trim()).toBe("Updated:\n\n- **new** date");
+    expect(mail.html).toContain("<li><strong>new</strong> date</li>");
+  });
+
+  it("refuses markdown together with text or html, before touching IMAP", async () => {
+    const result = await call({ uid: 7, markdown: "Hi", html: "<p>Hi</p>" });
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("markdown");
+    expect(imap.fetchDraft).not.toHaveBeenCalled();
+  });
+
   it("refuses a call that changes nothing, before touching IMAP", async () => {
     const result = await call({ uid: 7 });
 

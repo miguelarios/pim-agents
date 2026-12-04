@@ -16,6 +16,7 @@ import {
   simpleParser,
 } from "mailparser";
 import { htmlToMarkdown, sanitizeEmailHtml } from "../htmlToMarkdown.js";
+import { markdownBodies } from "../markdownBody.js";
 import { attachmentUri, rawEmailUri } from "../resources/imapResources.js";
 import type { SearchParams } from "../search.js";
 import type { EmailFull, ImapService } from "../services/ImapService.js";
@@ -270,6 +271,26 @@ function quoteTextBody(body: string): string {
     .map((line) => (line.startsWith(">") ? `>${line}` : line === "" ? ">" : `> ${line}`))
     .join("\n");
 }
+
+/**
+ * `markdown` builds both body parts, so a `text` or `html` beside it would be
+ * a second, competing body. Refused rather than merged: there is no reading of
+ * "this text, and also this Markdown" that is clearly what the caller meant.
+ */
+function markdownConflict(args: { markdown?: string; text?: string; html?: string }) {
+  if (args.markdown !== undefined && (args.text !== undefined || args.html !== undefined)) {
+    return invalid(
+      "markdown builds both the plain-text and HTML parts — pass markdown alone, or text and/or html without it",
+    );
+  }
+  return undefined;
+}
+
+const MARKDOWN_PROP = {
+  type: "string",
+  description:
+    "Body written in Markdown (GitHub-flavoured: bullets, numbered lists, **bold**, _italic_, [links](https://…), headings, tables; a single line break stays a line break). Sent as both an HTML part, rendered from it, and a plain-text part, the Markdown as written, so every mail client shows something readable. Use this for any formatted email instead of writing HTML. Cannot be combined with text or html.",
+} as const;
 
 function escapeHtml(value: string): string {
   return value
@@ -883,7 +904,12 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
           description:
             "Email subject line. Required for new emails. When replyToUid is set and subject is omitted, automatically uses 'Re: <original subject>'. When provided explicitly, used as-is.",
         },
-        text: { type: "string", description: "Plain text body." },
+        markdown: MARKDOWN_PROP,
+        text: {
+          type: "string",
+          description:
+            "Plain text body, sent exactly as given: Markdown here is not rendered, and arrives as literal asterisks and dashes. For formatting use markdown.",
+        },
         html: { type: "string", description: "HTML body." },
         attachments: ATTACHMENTS_PROP,
         replyToUid: {
@@ -930,6 +956,7 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
         cc?: string[] | string;
         bcc?: string[] | string;
         subject?: string;
+        markdown?: string;
         text?: string;
         html?: string;
         attachments?: Attachment[];
@@ -959,6 +986,8 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
       if (replyAll && args.replyToUid === undefined) {
         return invalid("replyAll requires replyToUid — there is no thread to reply to without it");
       }
+      const conflict = markdownConflict(args);
+      if (conflict) return conflict;
 
       // Attachments are resolved before the gate, not inside the handler body.
       // Every failure here is the request being wrong, and a confirmation spent
@@ -1045,8 +1074,9 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
         // Threading, from the original already fetched above.
         let inReplyTo: string | undefined;
         let references: string[] | undefined;
-        let text = args.text;
-        let html = args.html;
+        const rendered = args.markdown === undefined ? undefined : markdownBodies(args.markdown);
+        let text = rendered?.text ?? args.text;
+        let html = rendered?.html ?? args.html;
         if (original) {
           inReplyTo = original.messageId;
           references = [...(original.references || [])];
@@ -1735,7 +1765,7 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
     name: "update_draft",
     title: "Update Draft",
     description:
-      "Change an existing draft in place: its recipients, subject, body or attachments. Only the fields given change. The draft keeps its From, Reply-To, threading headers (a reply draft stays a reply), attachments, any calendar invitation, and read-receipt and priority headers; other headers a mail client added for its own use are not carried over. A new text or html replaces the whole body, so give both to keep both parts. The draft is saved as a new message under a new UID, which is returned, and the old copy is removed — atomically where the server supports IMAP REPLACE, otherwise only after the new version is safely saved. Use this rather than saving a new draft and deleting the old one. No confirmation is needed: nothing is sent, and no content is lost.",
+      "Change an existing draft in place: its recipients, subject, body or attachments. Only the fields given change. The draft keeps its From, Reply-To, threading headers (a reply draft stays a reply), attachments, any calendar invitation, and read-receipt and priority headers; other headers a mail client added for its own use are not carried over. A new markdown, text or html replaces the whole body: markdown gives both an HTML and a plain-text part, while text or html alone gives only that part, so give both to keep both. The draft is saved as a new message under a new UID, which is returned, and the old copy is removed — atomically where the server supports IMAP REPLACE, otherwise only after the new version is safely saved. Use this rather than saving a new draft and deleting the old one. No confirmation is needed: nothing is sent, and no content is lost.",
     annotations: {
       readOnlyHint: false,
       destructiveHint: false,
@@ -1767,6 +1797,10 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
           description: "New BCC list, replacing the draft's. Omit to keep it; [] clears it.",
         },
         subject: { type: "string", description: "New subject. Omit to keep it." },
+        markdown: {
+          ...MARKDOWN_PROP,
+          description: `New body in Markdown, replacing the whole body. ${MARKDOWN_PROP.description.replace(/^Body written in Markdown /, "Markdown ")}`,
+        },
         text: {
           type: "string",
           description:
@@ -1793,6 +1827,7 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
         cc?: string[] | string;
         bcc?: string[] | string;
         subject?: string;
+        markdown?: string;
         text?: string;
         html?: string;
         attachments?: Attachment[];
@@ -1805,14 +1840,19 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
         const to = list(args.to);
         const cc = list(args.cc);
         const bcc = list(args.bcc);
-        const bodyGiven = args.text !== undefined || args.html !== undefined;
+        const conflict = markdownConflict(args);
+        if (conflict) return conflict;
+        const rendered = args.markdown === undefined ? undefined : markdownBodies(args.markdown);
+        const bodyText = rendered?.text ?? args.text;
+        const bodyHtml = rendered?.html ?? args.html;
+        const bodyGiven = bodyText !== undefined || bodyHtml !== undefined;
 
         if (
           [to, cc, bcc, args.subject, args.attachments].every((v) => v === undefined) &&
           !bodyGiven
         ) {
           return invalid(
-            "nothing to change — pass at least one of to, cc, bcc, subject, text, html or attachments",
+            "nothing to change — pass at least one of to, cc, bcc, subject, markdown, text, html or attachments",
           );
         }
 
@@ -1872,8 +1912,8 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
           bcc: bcc ?? parsedAddresses(mail.bcc),
           replyTo: parsedAddresses(mail.replyTo),
           subject: args.subject ?? mail.subject ?? "",
-          text: bodyGiven ? args.text : mail.text || undefined,
-          html: bodyGiven ? args.html : mail.html || undefined,
+          text: bodyGiven ? bodyText : mail.text || undefined,
+          html: bodyGiven ? bodyHtml : mail.html || undefined,
           attachments: attachments ?? parts.attachments,
           // An invitation is part of the body, not an attachment: replacing the
           // attachments keeps it.

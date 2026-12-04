@@ -118,7 +118,8 @@ Compose and send an email, or save it as a draft. Supports replies with automati
 | `cc` | string[] | | CC email addresses. Under `replyAll`, omitting this derives the CC list from the original; giving it overrides that list. |
 | `bcc` | string[] | | BCC email addresses. Under `replyAll`, omitting this carries over the original's BCC when there is one to carry. |
 | `subject` | string | | Email subject line. Required for new emails. When `replyToUid` is set and subject is omitted, automatically uses `Re: <original subject>`. When provided explicitly, used as-is. |
-| `text` | string | | Plain text body. |
+| `markdown` | string | | Body in Markdown: bullets, numbered lists, bold, italics, links, headings, tables. Sent as both an HTML part rendered from it and a plain-text part holding the Markdown as written. Cannot be combined with `text` or `html`. See [Formatted bodies](#formatted-bodies). |
+| `text` | string | | Plain text body, sent exactly as given. Markdown here is not rendered. |
 | `html` | string | | HTML body. |
 | `attachments` | `{ filename: string, path?: string, content?: string, encoding?: "base64" \| "utf8", contentType?: string }[]` | | File attachments. Use `content` for inline content. `path` (attach a file from disk) is **disabled unless the `EMAIL_ATTACHMENT_DIR` env var is set**, and only files resolving inside that directory are allowed. See [Attachments](#attachments). |
 | `replyToUid` | number | | UID of the email to reply to. When set, the tool automatically fetches the original email's `Message-ID` and `References` chain, sets `In-Reply-To` and `References` headers, and prepends `Re:` to the subject if not already present. The reply will appear threaded in all email clients. |
@@ -214,6 +215,14 @@ outright when that domain publishes `p=quarantine` or `p=reject`.
 If the goal is only to distinguish which agent sent a message, prefer `fromName` — it changes the display name
 without touching the address, and carries no deliverability risk.
 
+### Formatted bodies
+
+`text` is sent exactly as given, so Markdown in it arrives as literal `**asterisks**` and `- dashes`. For a formatted email, pass `markdown` instead (on `send_email` and `update_draft`). It becomes a `multipart/alternative` message with two parts:
+
+- **HTML**, rendered from the Markdown: GitHub-flavoured, so bullets, numbered lists, bold, italics, links, headings and tables all work, and a single line break stays a line break, as people write email.
+- **Plain text**: the Markdown itself, which already reads as text, for clients that do not show HTML.
+
+`markdown` cannot be combined with `text` or `html`. That is refused as `INVALID_INPUT` before any confirmation is asked. A Markdown reply quotes the original in both parts.
 
 ## update_draft
 
@@ -231,13 +240,14 @@ Change an existing draft in place: its recipients, subject, body or attachments.
 | `cc` | string[] | | New CC list. Omit to keep it; `[]` clears it. |
 | `bcc` | string[] | | New BCC list. Omit to keep it; `[]` clears it. Kept in the saved draft so `send_draft` still delivers to it. |
 | `subject` | string | | New subject. Omit to keep it. |
+| `markdown` | string | | New body in Markdown, giving both an HTML and a plain-text part. Cannot be combined with `text` or `html`. See [Formatted bodies](#formatted-bodies). |
 | `text` | string | | New plain text body. |
 | `html` | string | | New HTML body. |
 | `attachments` | object[] | | New attachments, replacing all of the draft's — same shape as [`send_email`](#send_email). Omit to keep them; `[]` removes them. |
 
 At least one field other than `uid` and `folder` must be given, or the call fails with `INVALID_INPUT` without touching the server.
 
-**A new body replaces the whole body.** Giving `text` alone drops the draft's HTML part, and `html` alone drops its text part, rather than leaving one part saying something the other no longer does. Give both to keep a two-part body. When neither is given the body is kept as it was: an HTML-only draft stays HTML-only, and inline images keep their `Content-ID`, so `cid:` references in the HTML still resolve.
+**A new body replaces the whole body.** Giving `text` alone drops the draft's HTML part, and `html` alone drops its text part, rather than leaving one part saying something the other no longer does. Give both, or `markdown`, to keep a two-part body. When none is given the body is kept as it was: an HTML-only draft stays HTML-only, and inline images keep their `Content-ID`, so `cid:` references in the HTML still resolve.
 
 **How the draft is replaced.** IMAP cannot edit a message, so the new version is saved as a new message and the old one removed. Where the server advertises `REPLACE` (RFC 8508) that is one atomic command. Otherwise the new version is appended first and the old one expunged only after the append succeeded, so a failure at any point leaves the draft, never nothing. Without `UIDPLUS` the only expunge IMAP offers is a plain `EXPUNGE`, which would also purge every other message in the folder already marked `\Deleted`; so when there is any, the old version is left in place and `previousRemoved` is `false`.
 

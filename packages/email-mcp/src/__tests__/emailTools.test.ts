@@ -489,6 +489,62 @@ describe("send_email handler", () => {
     expect(mockAppendMessage).toHaveBeenCalledWith("Sent", expect.any(Buffer), ["\\Seen"]);
   });
 
+  it("sends a markdown body as both an HTML part and a plain-text part", async () => {
+    const result = await handleEmailTool(
+      "send_email",
+      { to: ["r@test.com"], subject: "Hi", markdown: "- **one**\n- two" },
+      mockImapService,
+      mockSmtpService,
+    );
+
+    expect(result.isError).toBeFalsy();
+    const options = mockComposeRawMessage.mock.calls[0][0];
+    expect(options.text).toBe("- **one**\n- two");
+    expect(options.html).toContain("<li><strong>one</strong></li>");
+  });
+
+  it.each([
+    ["text", { text: "Hello" }],
+    ["html", { html: "<p>Hello</p>" }],
+  ])("refuses markdown given together with %s, before asking to send", async (_, body) => {
+    const result = await handleEmailTool(
+      "send_email",
+      { to: ["r@test.com"], subject: "Hi", markdown: "Hello", ...body },
+      mockImapService,
+      mockSmtpService,
+      NOT_CONFIRMED,
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("markdown");
+    expect(result.inputRequests).toBeUndefined();
+    expect(mockComposeRawMessage).not.toHaveBeenCalled();
+  });
+
+  it("quotes the original in both parts of a markdown reply", async () => {
+    mockFetchEmail.mockResolvedValueOnce({
+      uid: 42,
+      messageId: "<original@test.com>",
+      subject: "Plans",
+      from: "Ada <ada@test.com>",
+      date: "2026-12-01T10:00:00.000Z",
+      textBody: "Shall we meet?",
+      references: [],
+    });
+
+    await handleEmailTool(
+      "send_email",
+      { to: ["ada@test.com"], markdown: "**Yes**, Friday works.", replyToUid: 42 },
+      mockImapService,
+      mockSmtpService,
+    );
+
+    const options = mockComposeRawMessage.mock.calls[0][0];
+    expect(options.text).toMatch(/^\*\*Yes\*\*, Friday works\.\n\n[\s\S]*> Shall we meet\?/);
+    expect(options.html).toContain("<strong>Yes</strong>");
+    expect(options.html).toContain("<blockquote");
+  });
+
   it("auto-derives subject when replyToUid is set and subject is omitted", async () => {
     mockFetchEmail.mockResolvedValueOnce({
       uid: 42,
