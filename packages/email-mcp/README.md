@@ -102,7 +102,7 @@ See [docs/tools/email-mcp.md](../../docs/tools/email-mcp.md) for full parameter 
 | `search_emails` | Search and filter emails by folder, sender, subject, date, flags — server-side `SORT` where available |
 | `get_email` | Fetch full email by UID — headers, body, attachment metadata, calendar invitation parts |
 | `get_thread` | Fetch the whole conversation a message belongs to, oldest first |
-| `send_email` | Compose and send via SMTP, reply or reply-all with threading, save as draft, or use an allowed visible From address |
+| `send_email` | Compose and send via SMTP, formatted from Markdown or as plain text/HTML, reply or reply-all with threading, save as draft, or use an allowed visible From address |
 | `update_draft` | Change a draft's recipients, subject, body or attachments in place, keeping the rest |
 | `send_draft` | Send an existing draft from the Drafts folder |
 | `forward_email` | Forward a message with its attachments and an optional note |
@@ -223,7 +223,7 @@ the caller sees who the mail is going to before agreeing to send it.
 A reply (`send_email` with `replyToUid`) carries the quoted original below the new body,
 the way a mail client writes it: an `On <date>, <Name> <address> wrote:` attribution line,
 then the original as `>`-prefixed text, as an HTML `<blockquote>`, or both — matching
-whichever of `text`/`html` the reply itself uses. Pass `quoteOriginal: false` for a bare reply.
+whichever of `text`/`html` the reply itself uses (a `markdown` body has both). Pass `quoteOriginal: false` for a bare reply.
 
 The original's HTML is sanitised before it is quoted, through the same allowlist used when
 rendering a message to markdown — quoting it verbatim would re-send a sender's script, style
