@@ -1,6 +1,6 @@
 # Email MCP Tools
 
-`@miguelarios/email-mcp` — IMAP/SMTP email server with 18 tools.
+`@miguelarios/email-mcp` — IMAP/SMTP email server with 19 tools.
 
 > Definitions are pulled directly from `packages/email-mcp/src/tools/emailTools.ts`. Output shapes from `packages/email-mcp/src/tools/emailSchemas.ts` and `packages/email-mcp/src/services/ImapService.ts`; resources from `packages/email-mcp/src/resources/imapResources.ts`.
 
@@ -342,23 +342,29 @@ Same shape as [`send_email`](#send_email): `{ "status": "sent", ... }`, or `{ "s
 
 ## move_email
 
-Move one or more emails to a different IMAP folder.
+Move emails to a different IMAP folder: the ones named by `uids`, or every one matching a `query`. See [Bulk actions by query](#bulk-actions-by-query).
+
+> **Asks for confirmation** only for a `query`: when it matches more than `EMAIL_BULK_CONFIRM_ABOVE` messages (default 50), and always when the destination is Trash. The prompt names the count. Explicit `uids` are never gated. Set `PIM_MCP_CONFIRM=off` to skip.
 
 **Parameters**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `folder` | string | | Source IMAP folder. Defaults to `INBOX`. |
-| `uids` | number[] | yes | UIDs of emails to move. |
+| `uids` | number[] | one of | UIDs of emails to move. |
+| `query` | object | one of | Search filters selecting the emails to move. |
+| `dryRun` | boolean | | With `query`: report the matches without moving anything. |
 | `destination` | string | yes | Destination folder path. |
 
-An empty `uids` is rejected with `INVALID_INPUT`.
+Giving both `uids` and `query`, or neither, an empty `uids`, or (with `query`) a `destination` equal to `folder`, is rejected with `INVALID_INPUT`.
 
 **Output**
 
 ```json
-{ "status": "moved", "uids": [<uid>, ...], "destination": "<folder>" }
+{ "status": "moved", "uids": [<uid>, ...], "count": <n>, "destination": "<folder>" }
 ```
+
+With `dryRun`, the [dry-run result](#bulk-actions-by-query) instead.
 
 ## copy_email
 
@@ -389,24 +395,79 @@ An empty `uids`, or a `destination` equal to `folder`, is rejected with `INVALID
 
 ## mark_email
 
-Set or unset flags on one or more emails. Common flags: `\Seen` (read), `\Flagged` (starred).
+Set or unset flags on emails: the ones named by `uids`, or every one matching a `query`. Common flags: `\Seen` (read), `\Flagged` (starred). See [Bulk actions by query](#bulk-actions-by-query).
+
+> **Asks for confirmation** only for a `query` that matches more than `EMAIL_BULK_CONFIRM_ABOVE` messages (default 50). The prompt names the count. Set `PIM_MCP_CONFIRM=off` to skip.
 
 **Parameters**
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `folder` | string | | IMAP folder. Defaults to `INBOX`. |
-| `uids` | number[] | yes | UIDs of emails to modify. |
+| `uids` | number[] | one of | UIDs of emails to modify. |
+| `query` | object | one of | Search filters selecting the emails to modify. |
+| `dryRun` | boolean | | With `query`: report the matches without changing anything. |
 | `flags` | string[] | yes | Flags to set/unset (e.g., `\Seen`, `\Flagged`). |
 | `action` | `"add"` \| `"remove"` | | Whether to add or remove the flags. Defaults to `add`. |
 
-An empty `uids` is rejected with `INVALID_INPUT`.
+Giving both `uids` and `query`, or neither, an empty `uids`, or an empty `flags`, is rejected with `INVALID_INPUT`.
 
 **Output**
 
 ```json
-{ "status": "updated", "uids": [<uid>, ...], "flags": [...], "action": "add" | "remove" }
+{ "status": "updated", "uids": [<uid>, ...], "count": <n>, "flags": [...], "action": "add" | "remove" }
 ```
+
+With `dryRun`, the [dry-run result](#bulk-actions-by-query) instead.
+
+## archive_email
+
+Mark emails read and move them to the archive folder in one call: the ones named by `uids`, or every one matching a `query`.
+
+The archive is the folder the server marks with the `\Archive` special-use flag (RFC 6154). A folder that is merely *named* Archive is not used — a name is not proof that the server or your mail client treats it as the archive — so an account without the flag gets `FOLDER_NOT_FOUND`; use `mark_email` and `move_email` there instead. `\Seen` is set before the move, so a message never sits in the archive unread; if the move then fails, the messages stay where they were, marked read.
+
+> **Asks for confirmation** only for a `query` that matches more than `EMAIL_BULK_CONFIRM_ABOVE` messages (default 50). Set `PIM_MCP_CONFIRM=off` to skip.
+
+**Parameters**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `folder` | string | | Source IMAP folder. Defaults to `INBOX`. Archiving from the archive folder itself is rejected. |
+| `uids` | number[] | one of | UIDs of emails to archive. |
+| `query` | object | one of | Search filters selecting the emails to archive. |
+| `dryRun` | boolean | | With `query`: report the matches without changing anything. |
+
+**Output**
+
+```json
+{ "status": "archived", "uids": [<uid>, ...], "count": <n>, "destination": "<archive folder>" }
+```
+
+## Bulk actions by query
+
+`move_email`, `mark_email` and `archive_email` take either `uids` or `query`. `query` is an object of the same filters as [`search_emails`](#search_emails) — `from`, `to`, `cc`, `bcc`, `subject`, `body`, `hasWords`, `since`, `before`, `unread`, `flagged`, `hasAttachment`, `tags` — combined with AND, so a query tried out with `search_emails` selects the same messages. Paging and sorting fields do not apply: the action covers every match. An unknown filter is rejected, and so is a query with no filter in it (`{}`, blank strings, `hasAttachment: false`), since that would select the whole folder.
+
+```json
+{ "query": { "from": "news@shop.example", "before": "2026-11-01" }, "dryRun": true }
+```
+
+`dryRun: true` changes nothing and returns:
+
+```json
+{
+  "status": "dry_run",
+  "folder": "INBOX",
+  "matched": 240,
+  "sample": [<email summary>, ...],
+  "wouldConfirm": true
+}
+```
+
+`sample` holds the ten newest matches. `wouldConfirm` says whether the real call will stop to ask the user.
+
+A query that matches more than `EMAIL_BULK_CONFIRM_ABOVE` messages asks the user first, with the count in the prompt (`0` asks for every query that matches anything; an unparseable value keeps the default of 50). A query that matches nothing returns `count: 0` without writing or asking. The query runs again when a confirmed call comes back, so mail that arrived in between is included.
+
+Large selections are sent to the server in several commands, with consecutive UIDs written as ranges, so a query matching thousands of messages stays under server line-length limits.
 
 ## delete_email
 
