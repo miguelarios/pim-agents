@@ -28,17 +28,21 @@ function intlAt(tzid: string, ms: number) {
 }
 
 describe("time zones come from the runtime's own data (#177)", () => {
-  it("writes America/Vancouver with the runtime's offset", () => {
-    // Intl (tz 2026e) has Vancouver on −07:00 all year from March 2026; the
-    // old bundled rules said −08:00 in January, writing 10:00 for 18:00Z.
-    expect(intlAt("America/Vancouver", Date.UTC(2027, 0, 15, 18)).offset).toBe(-420);
+  it("writes America/Vancouver with the runtime's own offset", () => {
+    // tz 2026e has Vancouver on −07:00 all year from March 2026, so 18:00Z is
+    // 11:00; the old bundled rules wrote 10:00 (−08:00). Older Node releases
+    // ship older tz data and still say −08:00, and then 10:00 is right: what
+    // matters is agreeing with the runtime, whichever data it has.
+    const { p } = intlAt("America/Vancouver", Date.UTC(2027, 0, 15, 18));
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const local = `${p.year}${pad(p.month)}${pad(p.day)}T${pad(p.hour)}${pad(p.minute)}00`;
     const ics = generateEventIcs({
       title: "x",
       start: "2027-01-15T18:00:00.000Z",
       end: "2027-01-15T19:00:00.000Z",
       timezone: "America/Vancouver",
     });
-    expect(ics).toContain("DTSTART;TZID=America/Vancouver:20270115T110000");
+    expect(ics).toContain(`DTSTART;TZID=America/Vancouver:${local}`);
     const [event] = parseIcsEvents(
       ics,
       { start: "2027-01-15T00:00:00Z", end: "2027-01-16T00:00:00Z" },
