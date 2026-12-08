@@ -75,7 +75,14 @@ describe("selecting messages", () => {
   );
 
   it("refuses an empty query rather than selecting the whole folder", async () => {
-    for (const query of [{}, { from: "  " }, { tags: [] }, { hasAttachment: false }]) {
+    for (const query of [
+      {},
+      { from: "  " },
+      { tags: [] },
+      { tags: [" "] },
+      { subject: "-" },
+      { hasAttachment: false },
+    ]) {
       const result = await call("move_email", { query, destination: "Later" });
       expect(result.isError).toBe(true);
       expect(body(result).message).toMatch(/at least one filter/);

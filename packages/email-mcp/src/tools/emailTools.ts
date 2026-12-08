@@ -19,7 +19,7 @@ import {
 import { htmlToMarkdown, sanitizeEmailHtml } from "../htmlToMarkdown.js";
 import { markdownBodies } from "../markdownBody.js";
 import { attachmentUri, rawEmailUri } from "../resources/imapResources.js";
-import type { SearchParams } from "../search.js";
+import { type SearchParams, buildSearchCriteria } from "../search.js";
 import type { EmailFull, EmailSummary, ImapService } from "../services/ImapService.js";
 import {
   type ComposeOptions,
@@ -759,7 +759,15 @@ async function selectMessages(
   }
   // An empty query is "everything in the folder". That is too easy to send by
   // accident to be the meaning of {}, so it has to be asked for with a filter.
-  if (!Object.entries(query).some(([key, value]) => isFilterSet(key, value))) {
+  // Judged on the criteria the server would get, not on the arguments, so a
+  // value that trims away (a blank tag, a lone "-") cannot slip through.
+  let criteria: ReturnType<typeof buildSearchCriteria>;
+  try {
+    criteria = buildSearchCriteria(query);
+  } catch (err) {
+    return { status: "interrupt", result: toolError(err) };
+  }
+  if (!Array.isArray(criteria) && criteria.all === true && Object.keys(criteria).length === 1) {
     return {
       status: "interrupt",
       result: invalid(
@@ -795,16 +803,6 @@ async function selectMessages(
     if (gate.status === "interrupt") return gate;
   }
   return { status: "proceed", uids: matched.uids, byQuery: true };
-}
-
-/** Whether one query value actually filters, as buildSearchCriteria reads it. */
-function isFilterSet(key: string, value: unknown): boolean {
-  if (value === undefined || value === null) return false;
-  // hasAttachment: false matches everything (IMAP cannot express it).
-  if (key === "hasAttachment") return value === true;
-  if (typeof value === "string") return value.trim() !== "";
-  if (Array.isArray(value)) return value.length > 0;
-  return true;
 }
 
 /**
