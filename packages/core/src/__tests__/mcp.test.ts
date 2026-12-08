@@ -11,6 +11,7 @@ import {
   confirmDestructive,
   ok,
   registerTools,
+  structured,
 } from "../mcp/index.js";
 
 const CLIENT_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities";
@@ -259,5 +260,19 @@ describe("client capabilities reaching the gate", () => {
   it("asks when neither source knows anything", async () => {
     const result = await callThroughRegisterTools(undefined, undefined);
     expect((result as { inputRequests?: unknown }).inputRequests).toBeDefined();
+  });
+});
+
+describe("structured", () => {
+  const payload = { emails: [{ uid: 1, subject: "Hi" }], total: 1 };
+
+  it("serializes the text block as compact JSON", () => {
+    const result = structured(payload);
+    expect(result.content).toEqual([{ type: "text", text: JSON.stringify(payload) }]);
+    expect((result.content[0] as { text: string }).text).not.toMatch(/\n/);
+  });
+
+  it("keeps structuredContent as the payload itself", () => {
+    expect(structured(payload).structuredContent).toEqual(payload);
   });
 });
