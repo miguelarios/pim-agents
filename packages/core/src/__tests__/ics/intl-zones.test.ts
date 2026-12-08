@@ -100,12 +100,13 @@ describe("time zones come from the runtime's own data (#177)", () => {
     "Etc/GMT+5",
   ];
 
-  it.each(zones)("%s agrees with Intl from 1970 to 2050", (tzid) => {
+  /** Sampled instants in [from, to) where `tzid`'s definition disagrees with Intl. */
+  function mismatches(tzid: string, from: number, to: number): string[] {
     const zone = ICAL.TimezoneService.get(tzid);
     expect(zone).toBeDefined();
-    const mismatches: string[] = [];
+    const found: string[] = [];
     const step = 5 * 86_400_000 + 7 * 3_600_000 + 17 * MINUTE;
-    for (let ms = Date.UTC(1970, 0, 2); ms < Date.UTC(2050, 0, 1); ms += step) {
+    for (let ms = from; ms < to; ms += step) {
       const { p, offset } = intlAt(tzid, ms);
       // Near a change a wall time can be ambiguous or skipped; changes
       // themselves are checked by the samples either side.
@@ -118,9 +119,28 @@ describe("time zones come from the runtime's own data (#177)", () => {
         { year: p.year, month: p.month, day: p.day, hour: p.hour, minute: p.minute, second: 0 },
         zone,
       );
-      if (local.toUnixTime() * 1000 !== ms - (ms % MINUTE))
-        mismatches.push(new Date(ms).toISOString());
+      if (local.toUnixTime() * 1000 !== ms - (ms % MINUTE)) found.push(new Date(ms).toISOString());
     }
-    expect(mismatches).toEqual([]);
+    return found;
+  }
+
+  it.each(zones)("%s agrees with Intl from 1970 to 2050", (tzid) => {
+    expect(mismatches(tzid, Date.UTC(1970, 0, 2), Date.UTC(2050, 0, 1))).toEqual([]);
+  });
+
+  // Past the scan window, a rule still in force carries on. The southern
+  // hemisphere is the case to watch: its DST starts late in one year and ends
+  // in the next, so the window's last start must still read as DST.
+  it.each([
+    "Australia/Sydney",
+    "Australia/Lord_Howe",
+    "Pacific/Auckland",
+    "America/Santiago", // first Sunday on or after the 2nd
+    "Asia/Jerusalem", // Friday before the last Sunday
+    "America/Nuuk", // Saturday before the last Sunday, in local time
+    "America/Chicago",
+    "Europe/London",
+  ])("%s keeps its current rules after 2050", (tzid) => {
+    expect(mismatches(tzid, Date.UTC(2049, 6, 1), Date.UTC(2075, 0, 1))).toEqual([]);
   });
 });

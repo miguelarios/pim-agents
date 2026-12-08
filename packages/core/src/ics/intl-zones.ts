@@ -101,7 +101,7 @@ interface Run {
   first: Transition;
   last: Transition;
   lastYear: number;
-  /** Rule forms every transition in the run fits: "2SU", "-1SU", "BYMONTHDAY=21". */
+  /** Rule forms every transition in the run fits: "2SU", "-1SU", "SU>=2", "BYMONTHDAY=21". */
   forms: Set<string>;
   count: number;
   kind: "DAYLIGHT" | "STANDARD";
@@ -116,13 +116,29 @@ function ruleForms(local: Date): Set<string> {
   ).getUTCDate();
   const forms = new Set([`${Math.ceil(day / 7)}${wd}`, `BYMONTHDAY=${day}`]);
   if (day + 7 > daysInMonth) forms.add(`-1${wd}`);
+  // "First Sunday on or after the 2nd" (America/Santiago), "Friday before
+  // the last Sunday" (Asia/Jerusalem): the weekday on one of seven
+  // consecutive days, all within the month (February counted as 28 days).
+  const monthLength = Math.min(daysInMonth, local.getUTCMonth() === 1 ? 28 : 31);
+  for (let from = Math.max(1, day - 6); from <= Math.min(day, monthLength - 6); from++) {
+    forms.add(`${wd}>=${from}`);
+  }
   return forms;
 }
 
 function rruleFor(month: number, forms: Set<string>): string {
   const all = [...forms];
   const pick =
-    all.find((f) => /^[1-4][A-Z]{2}$/.test(f)) ?? all.find((f) => f.startsWith("-1")) ?? all[0];
+    all.find((f) => /^[1-4][A-Z]{2}$/.test(f)) ??
+    all.find((f) => f.startsWith("-1")) ??
+    all.find((f) => f.includes(">=")) ??
+    all[0];
+  const onOrAfter = /^([A-Z]{2})>=(\d+)$/.exec(pick);
+  if (onOrAfter) {
+    const from = Number(onOrAfter[2]);
+    const days = Array.from({ length: 7 }, (_, k) => from + k).join(",");
+    return `FREQ=YEARLY;BYMONTH=${month};BYDAY=${onOrAfter[1]};BYMONTHDAY=${days}`;
+  }
   const by = pick.startsWith("BYMONTHDAY=") ? pick : `BYDAY=${pick}`;
   return `FREQ=YEARLY;BYMONTH=${month};${by}`;
 }
@@ -133,18 +149,28 @@ function rruleFor(month: number, forms: Set<string>): string {
  * changes that recur on the same yearly rule (second Sunday of March at 02:00)
  * become one observance with an RRULE, left open-ended when it is still in
  * force at the end of the scan; the rest are single observances.
+ *
+ * Past 2050 only those open-ended rules apply. A zone whose future changes
+ * no RRULE expresses (Africa/Cairo's "day after the last Thursday", which can
+ * fall in November; the Ramadan-dependent rules of Asia/Gaza and Asia/Hebron)
+ * can be off there.
  */
 export function intlVtimezone(tzid: string): string | null {
   const fmt = intlTimezone(tzid);
   if (!fmt) return null;
   const start = Date.UTC(START_YEAR, 0, 1);
-  const list = transitions(fmt, start, Date.UTC(END_YEAR, 0, 1));
+  const end = Date.UTC(END_YEAR, 0, 1);
+  // A year past the window, only so the last changes in it can see whether
+  // they are reversed (DAYLIGHT) or not: without it, a southern-hemisphere
+  // DST start in late 2049 looks permanent and its rule would end there.
+  const lookahead = transitions(fmt, start, Date.UTC(END_YEAR + 1, 0, 1));
+  const list = lookahead.filter((t) => t.at < end);
   const initial = offsetAt(fmt, start);
 
   const done: Run[] = [];
   const open = new Map<string, Run>();
   list.forEach((t, i) => {
-    const next = list[i + 1];
+    const next = lookahead[i + 1];
     // DAYLIGHT only for a change that is reversed within a year; a permanent
     // move (America/Vancouver's to −07:00) is a new STANDARD time.
     const kind =
