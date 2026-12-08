@@ -3,7 +3,7 @@ import "../../ics/_tz-init.js";
 import { isWritableTimezone, parseIcsEvents, updateMasterEventIcs } from "../../ics/index.js";
 
 describe("isWritableTimezone", () => {
-  it("accepts IANA zones the bundled data matches, and UTC", () => {
+  it("accepts IANA zones the runtime knows, and UTC", () => {
     for (const z of [
       "America/Chicago",
       "Europe/London",
@@ -11,19 +11,23 @@ describe("isWritableTimezone", () => {
       "US/Central",
       "UTC",
       "Etc/UTC",
+      // Once rejected because the bundled rules disagreed with Intl (#177).
+      "America/Vancouver",
+      "Asia/Jerusalem",
+      "EST",
+      "Etc/GMT+5",
+      "Europe/Kyiv",
     ]) {
       expect(isWritableTimezone(z), z).toBe(true);
     }
   });
 
-  it("rejects names the bundled data gets wrong or lacks", () => {
+  it("rejects names that are not IANA zones as IANA spells them", () => {
     for (const z of [
-      "Central Standard Time", // Windows name: a fixed offset in the bundled data
+      "Central Standard Time", // Windows name
       "GMT Standard Time",
-      "EST", // bundled as Halifax time, not fixed −05:00
-      "Etc/GMT+5", // bundled with the sign inverted
-      "Europe/Kyiv", // valid IANA, not in the bundled data
-      "europe/london", // Intl ignores case, the bundled lookup doesn't
+      "europe/london", // Intl ignores case, other readers don't
+      "+05:00", // Intl takes an offset, but it is not a zone name
       "Customized Time Zone",
       "Foo/Bar",
       "",
@@ -111,11 +115,6 @@ describe("moveSeriesSlots on a zone change with no change of time", () => {
 });
 
 describe("isWritableTimezone, stricter (#176 third review)", () => {
-  it("rejects zones whose bundled rules differ from Intl outside winter and summer", () => {
-    // The bundled Jerusalem rule (-1FR) misses some years' spring change.
-    expect(isWritableTimezone("Asia/Jerusalem")).toBe(false);
-  });
-
   it("rejects a zone whose embedded definition disagrees with Intl", () => {
     const outdatedMoscow = [
       "BEGIN:VCALENDAR",
