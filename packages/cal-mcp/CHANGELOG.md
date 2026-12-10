@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.0.2 (2026-12-10)
+
+- **Tool output is compact JSON** (#184). The text block of every result drops its indentation, about a third fewer bytes in a large result. The data and `structuredContent` are unchanged. Comes from `@miguelarios/pim-core` 2.1.1.
+
 ## 4.0.1 (2026-11-23)
 
 - **A series moved to another day recurs on the new day** (#175). A weekly series whose rule names its weekday (`BYDAY=WE`, which Apple and Google write even for a plain weekly event) moved to Thursday kept recurring on Wednesdays and lost its first occurrence. Now:

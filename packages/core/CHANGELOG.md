@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.1 (2026-12-10)
+
+- **`structured()` writes its text block as compact JSON** (#184, #190), with no indentation. Clients that read the text block, which most put straight into the model's context, get the same data in about a third fewer bytes. `structuredContent` is unchanged.
+
 ## 2.1.0 (2026-11-23)
 
 - **New `isWritableTimezone(tzid, ics?)`** (#176): whether an event can be written in a zone and read back the same. That means UTC, or a zone the bundled data has under that exact name with the same UTC offsets as `Intl`, compared weekly over four years, and as the event's own embedded VTIMEZONE when `ics` is given.
