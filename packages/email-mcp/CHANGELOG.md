@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.0 (2026-12-10)
+
+- **Bulk actions by search query, with a dry run** (#183, #191). `move_email` and `mark_email` take a `query` (the same filters as `search_emails`) instead of `uids`, and act on every match rather than a page. `dryRun: true` returns the match count, the ten newest matches and whether the real call would ask, and changes nothing. A query that matches more than `EMAIL_BULK_CONFIRM_ABOVE` messages (default 50; `0` asks for any match) asks the user first, naming the count, and a move to Trash by query always asks. A query with no effective filter is refused rather than read as the whole folder. Explicit `uids` behave as before.
+- **New `archive_email`**: marks emails read and moves them to the folder the server flags `\Archive`, in one call, by `uids` or `query`. A folder that is only named "Archive" is not used, so an account without the flag gets `FOLDER_NOT_FOUND`.
+- `move_email` and `mark_email` results gain `count`. Large UID selections are sent in several commands with consecutive UIDs written as ranges, keeping each under server line-length limits.
+
 ## 2.1.0 (2026-12-04)
 
 - **New `markdown` body on `send_email` and `update_draft`** (#187, #188). An agent can now send formatted email (bullets, numbered lists, bold, italics, links, headings, tables) by writing Markdown. It goes out as two parts: HTML rendered from the Markdown (GitHub-flavoured, with a single line break kept as a line break), and plain text holding the Markdown as written, for clients that do not show HTML. Before, Markdown put in `text` arrived as literal asterisks and dashes. `markdown` beside `text` or `html` is refused as `INVALID_INPUT` before any confirmation. A Markdown reply quotes the original in both parts. `text` and `html` behave as before.

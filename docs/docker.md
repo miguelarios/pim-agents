@@ -74,7 +74,7 @@ SMTP_PASS=your-app-password
 docker run -d --name email-mcp --restart unless-stopped \
   --env-file email.env \
   -p 127.0.0.1:3001:3000 \
-  ghcr.io/miguelarios/email-mcp:2.1.0
+  ghcr.io/miguelarios/email-mcp:2.2.0
 ```
 
 Or in Compose:
@@ -82,7 +82,7 @@ Or in Compose:
 ```yaml
 services:
   email-mcp:
-    image: ghcr.io/miguelarios/email-mcp:2.1.0
+    image: ghcr.io/miguelarios/email-mcp:2.2.0
     restart: unless-stopped
     env_file: email.env
     ports:
@@ -105,7 +105,7 @@ The client starts the container itself. Note `-i` (stdio needs an open stdin) an
         "run", "-i", "--rm",
         "--env-file", "/absolute/path/to/email.env",
         "-e", "PIM_MCP_TRANSPORT=stdio",
-        "ghcr.io/miguelarios/email-mcp:2.1.0"
+        "ghcr.io/miguelarios/email-mcp:2.2.0"
       ]
     }
   }
@@ -273,7 +273,7 @@ x-mcp: &mcp
 services:
   email-mcp:
     <<: *mcp
-    image: ghcr.io/miguelarios/email-mcp:2.1.0
+    image: ghcr.io/miguelarios/email-mcp:2.2.0
     env_file: email.env
     environment:
       EMAIL_ATTACHMENT_DIR: /attachments
@@ -381,7 +381,7 @@ docker run -d --name email-mcp --restart unless-stopped \
   -p 127.0.0.1:3001:3000 \
   -v email-mcp-home:/home/node \
   node:22-alpine \
-  npx -y @miguelarios/email-mcp@2.1.0
+  npx -y @miguelarios/email-mcp@2.2.0
 ```
 
 The named volume at `/home/node` caches the downloaded package so only the first start
