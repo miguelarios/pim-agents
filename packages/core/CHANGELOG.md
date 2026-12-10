@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.2 (2026-12-10)
+
+- **Event times use the runtime's own time-zone rules** (#177, #192). VTIMEZONE definitions are now built from Node's IANA data through `Intl`, on first use of each zone, instead of a bundled 2018 copy (`@touch4it/ical-timezones`, now removed). In about 39 zones the two disagreed, so events were written an hour off; for example 18:00Z in `America/Vancouver` in January 2027 came out as 10:00 instead of 11:00. Every zone matches `Intl` from 1970 to 2050; after 2050, rules still in force carry on.
+- **`isWritableTimezone` accepts every IANA zone the runtime knows**, spelled as IANA spells it. `Europe/Kyiv`, `EST`, `Etc/GMT+5` and `America/Vancouver` are now writable; Windows names, other spellings and outdated embedded definitions still are not.
+
 ## 2.1.1 (2026-12-10)
 
 - **`structured()` writes its text block as compact JSON** (#184, #190), with no indentation. Clients that read the text block, which most put straight into the model's context, get the same data in about a third fewer bytes. `structuredContent` is unchanged.
