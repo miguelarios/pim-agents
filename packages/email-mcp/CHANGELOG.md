@@ -5,6 +5,7 @@
 - **Bulk actions by search query, with a dry run** (#183, #191). `move_email` and `mark_email` take a `query` (the same filters as `search_emails`) instead of `uids`, and act on every match rather than a page. `dryRun: true` returns the match count, the ten newest matches and whether the real call would ask, and changes nothing. A query that matches more than `EMAIL_BULK_CONFIRM_ABOVE` messages (default 50; `0` asks for any match) asks the user first, naming the count, and a move to Trash by query always asks. A query with no effective filter is refused rather than read as the whole folder. Explicit `uids` behave as before.
 - **New `archive_email`**: marks emails read and moves them to the folder the server flags `\Archive`, in one call, by `uids` or `query`. A folder that is only named "Archive" is not used, so an account without the flag gets `FOLDER_NOT_FOUND`.
 - `move_email` and `mark_email` results gain `count`. Large UID selections are sent in several commands with consecutive UIDs written as ranges, keeping each under server line-length limits.
+- **Tool output is compact JSON** (#184). The text block of every result drops its indentation, about a third fewer bytes in a large result. The data and `structuredContent` are unchanged. Comes from `@miguelarios/pim-core` 2.1.1.
 
 ## 2.1.0 (2026-12-04)
 

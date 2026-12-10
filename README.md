@@ -281,14 +281,14 @@ services:
     env_file: email.env
     ports: ["127.0.0.1:3001:3000"]
   cal-mcp:
-    image: ghcr.io/miguelarios/cal-mcp:4.0.1
+    image: ghcr.io/miguelarios/cal-mcp:4.0.2
     restart: unless-stopped
     env_file: cal.env
     environment:
       TZ: America/Chicago
     ports: ["127.0.0.1:3002:3000"]
   card-mcp:
-    image: ghcr.io/miguelarios/card-mcp:1.1.1
+    image: ghcr.io/miguelarios/card-mcp:1.1.2
     restart: unless-stopped
     env_file: card.env
     ports: ["127.0.0.1:3003:3000"]

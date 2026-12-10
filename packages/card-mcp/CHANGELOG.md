@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.2 (2026-12-10)
+
+- **Tool output is compact JSON** (#184). The text block of every result drops its indentation, about a third fewer bytes in a large result. The data and `structuredContent` are unchanged. Comes from `@miguelarios/pim-core` 2.1.1.
+
 ## 1.1.1 (2026-11-19)
 
 - Depends on `@miguelarios/pim-core` 2.0.0. Nothing card-mcp does changes: the breaking change in core is how it reads the time zone, which card-mcp does not use.
