@@ -1,6 +1,7 @@
-// Side-effect import: registers the IANA timezone set with ICAL.TimezoneService
-// at module load. Consumers of @miguelarios/pim-core/ics get tz resolution wired
-// up by virtue of importing from this barrel.
+// Side-effect import: lets ICAL.TimezoneService resolve every IANA zone the
+// runtime knows, from the runtime's own data. Consumers of
+// @miguelarios/pim-core/ics get tz resolution wired up by virtue of importing
+// from this barrel.
 import "./_tz-init.js";
 
 export { IcsParseError, IcsGenerateError } from "./errors.js";

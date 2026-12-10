@@ -28,7 +28,7 @@ export function toIcalTime(iso: string, allDay: boolean, tzid?: string): ICAL.Ti
 /**
  * The VTIMEZONE definition for an IANA zone as a standalone VCALENDAR, which
  * is what CalDAV's `calendar-timezone` property (RFC 4791 §5.2.2) carries.
- * `null` for a zone the bundled set does not know.
+ * `null` for a name that is not an IANA zone the runtime knows.
  */
 export function generateVTimezoneIcs(tzid: string): string | null {
   const zone = ICAL.TimezoneService.get(tzid);

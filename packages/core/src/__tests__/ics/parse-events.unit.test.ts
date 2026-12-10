@@ -153,7 +153,7 @@ describe("parseIcsEvents — timeZone of DTSTART", () => {
     expect(allDay.timeZone).toBeNull();
   });
 
-  it("keeps a TZID the bundled zone data does not know", () => {
+  it("keeps a TZID the runtime does not know", () => {
     const ics = wrap(
       "DTSTART;TZID=Custom/Nowhere:20261116T083000\r\nDTEND;TZID=Custom/Nowhere:20261116T093000",
     );

@@ -300,8 +300,8 @@ export function updateMasterEventIcs(rawIcs: string, updates: MasterEventUpdates
     const existing = master.getFirstProperty(propName);
     const existingTzid = existing?.getParameter("tzid");
     const named = updates.timezone ?? (typeof existingTzid === "string" ? existingTzid : undefined);
-    // A UTC alias (Etc/UTC, Zulu…) is written as a plain Z time: the bundled
-    // zone for it isn't ical.js's UTC, so it would come out with neither a
+    // A UTC alias (Etc/UTC, Zulu…) is written as a plain Z time: the zone
+    // resolved for it isn't ical.js's UTC, so it would come out with neither a
     // TZID nor a Z, i.e. floating.
     const effectiveTz = named && isUtcZone(named) ? undefined : named;
     const t = toIcalTime(iso, allDay, effectiveTz);
@@ -531,7 +531,7 @@ export function splitRecurrenceIcs(
   const iterator = recur.iterator(dtstart);
   let consumed = 0;
   // The cut occurrence as the series itself names it: in its own zone, which
-  // may be one the bundled data can't resolve (an embedded VTIMEZONE, an
+  // may be one the runtime can't resolve (an embedded VTIMEZONE, an
   // unknown TZID read as floating). The new series starts there.
   let cutTime = master
     .getAllProperties("rdate")
@@ -580,7 +580,7 @@ export function splitRecurrenceIcs(
   };
   if (cutTime && !allDay) {
     // Start the tail at the cut as the series names it, keeping its TZID, so
-    // a zone the bundled data can't resolve isn't rewritten as UTC (which
+    // a zone the runtime can't resolve isn't rewritten as UTC (which
     // made the tail's exclusions and overrides miss after DST). The end keeps
     // the series' wall-clock length.
     const keepZone = (prop: ICAL.Property) => {
@@ -1034,18 +1034,16 @@ function intlOffset(intl: Intl.DateTimeFormat, ms: number): number | null {
 
 /**
  * Whether an event can be written in `tzid` and read back the same anywhere:
- * UTC, or a zone the bundled data has under that exact name with the same UTC
- * offsets as the runtime's IANA data, compared weekly over four years so a
- * rule that differs only around one DST change (Asia/Jerusalem's) is caught.
- * When the event's own `ics` embeds a VTIMEZONE for `tzid`, that definition
- * is what readers use, so it has to agree too.
+ * UTC, or an IANA zone the runtime knows under that exact name, whose
+ * definition (built from the runtime's own data, intl-zones.ts) has the same
+ * UTC offsets as Intl, compared weekly over four years so a rule that differs
+ * only around one DST change is caught. When the event's own `ics` embeds a
+ * VTIMEZONE for `tzid`, that definition is what readers use, so it has to
+ * agree too.
  *
- * That rejects Outlook's Windows names ("Central Standard Time", a fixed
- * offset in the bundled data), names the bundled data gets wrong ("EST" is
- * Halifax time there, "Etc/GMT+5" has its sign inverted), names it lacks
- * ("Europe/Kyiv"), other spellings ("europe/london"), custom or unknown
- * zones, and outdated embedded definitions. A caller writes those in a zone
- * it can resolve instead.
+ * That rejects Outlook's Windows names ("Central Standard Time"), other
+ * spellings ("europe/london"), custom or unknown zones, and outdated embedded
+ * definitions. A caller writes those in a zone it can resolve instead.
  */
 export function isWritableTimezone(tzid: string, ics?: string): boolean {
   if (!tzid) return false;

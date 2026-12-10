@@ -768,11 +768,11 @@ const TOOLS: ReadonlyArray<ToolDef<IcsCalendarBackend>> = [
         // TZ by zonedArgs), so only where it's written changes.
         //
         // Only a zone the event can be written in and read back the same is
-        // kept: UTC, or a zone whose bundled definition matches the runtime's
-        // IANA data (isWritableTimezone). Outlook's Windows names, names the
-        // bundled data gets wrong or lacks, and custom or unknown zones, like
-        // an event with no zone (floating, or all-day becoming timed), are
-        // written in TZ, as before.
+        // kept: UTC, or an IANA zone the runtime knows (isWritableTimezone).
+        // Outlook's Windows names, other spellings, custom or unknown zones,
+        // and zones whose embedded definition disagrees with the runtime's,
+        // like an event with no zone (floating, or all-day becoming timed),
+        // are written in TZ, as before.
         const ownZone = existing.timeZone;
         const keepsOwnZone = ownZone !== null && isWritableTimezone(ownZone, rawObj.data);
         const updates: MasterEventUpdates = keepsOwnZone ? {} : { timezone: getTimezone() };

@@ -952,11 +952,33 @@ describe("update_event keeps only a zone it can resolve (#176 review)", () => {
     expect(count).toBe(19); // 20 minus the excluded Mar 22
   });
 
-  it("falls back to TZ for a zone the bundled data lacks (Europe/Kyiv) or gets wrong (EST)", async () => {
-    for (const zone of ["Europe/Kyiv", "EST"]) {
-      const { written, hours } = await hoursAfterMove(ics(zone, false), zone);
-      expect(written, zone).toContain("DTSTART;TZID=America/Chicago:20270104T100000");
-      expect(hours, zone).toEqual(["10 AM"]);
+  it("keeps a zone the runtime knows, even one an older bundled set lacked (Europe/Kyiv) or got wrong (EST) (#177)", async () => {
+    // 10:00 Chicago on Jan 4 is 16:00Z: 18:00 in Kyiv (+02:00), 11:00 in EST (−05:00).
+    for (const [zone, local] of [
+      ["Europe/Kyiv", "20270104T180000"],
+      ["EST", "20270104T110000"],
+    ]) {
+      const s = mockService();
+      store(s, ics(zone, false), zone);
+      await call(
+        "update_event",
+        {
+          calendar: "prov/Cal",
+          uid: "e1",
+          span: "all",
+          start: "2027-01-04T10:00:00",
+          end: "2027-01-04T11:00:00",
+        },
+        s,
+      );
+      const written = String(s.updateEvent.mock.calls[0][2]);
+      expect(written, zone).toContain(`DTSTART;TZID=${zone}:${local}`);
+      const [first] = parseIcsEvents(
+        written,
+        { start: "2027-01-01T00:00:00Z", end: "2027-01-10T00:00:00Z" },
+        "America/Chicago",
+      );
+      expect(first.start, zone).toBe("2027-01-04T16:00:00.000Z");
     }
   });
 
