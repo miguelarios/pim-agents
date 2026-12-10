@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.0.3 (2026-12-10)
+
+- **Events are no longer an hour off in zones whose rules changed since 2018** (#177). Created and moved events are written with the server's own time-zone data, which every calendar client also uses. A moved event in `Europe/Kyiv` or `EST` now keeps its zone instead of switching to `TZ`. Comes from `@miguelarios/pim-core` 2.1.2.
+
 ## 4.0.2 (2026-12-10)
 
 - **Tool output is compact JSON** (#184). The text block of every result drops its indentation, about a third fewer bytes in a large result. The data and `structuredContent` are unchanged. Comes from `@miguelarios/pim-core` 2.1.1.
