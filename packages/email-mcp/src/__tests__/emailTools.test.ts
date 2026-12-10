@@ -72,8 +72,8 @@ vi.mock("../htmlToMarkdown.js", () => ({
 }));
 
 describe("EMAIL_TOOLS definitions", () => {
-  it("defines 18 tools", () => {
-    expect(EMAIL_TOOLS).toHaveLength(18);
+  it("defines 19 tools", () => {
+    expect(EMAIL_TOOLS).toHaveLength(19);
   });
 
   it("all tools have name, description, and inputSchema", () => {
@@ -95,6 +95,7 @@ describe("EMAIL_TOOLS definitions", () => {
     expect(names).toContain("send_email");
     expect(names).toContain("move_email");
     expect(names).toContain("mark_email");
+    expect(names).toContain("archive_email");
     expect(names).toContain("delete_email");
     expect(names).toContain("list_folders");
     expect(names).toContain("create_folder");

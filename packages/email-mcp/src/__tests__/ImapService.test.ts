@@ -1425,6 +1425,120 @@ describe("ImapService", () => {
     });
   });
 
+  describe("bulk UID sets", () => {
+    it("moves a large selection in several commands, each with a compact set", async () => {
+      const uids = Array.from({ length: 3000 }, (_, i) => i * 2 + 1); // no runs to compress
+      await service.moveEmails("INBOX", uids, "Archive");
+
+      expect(mockMessageMove.mock.calls.length).toBeGreaterThan(1);
+      const moved = mockMessageMove.mock.calls.flatMap(([set]) => set.split(",").map(Number));
+      expect(moved).toEqual(uids);
+      for (const [set] of mockMessageMove.mock.calls) expect(set.length).toBeLessThanOrEqual(4000);
+    });
+
+    it("writes consecutive UIDs as a range", async () => {
+      await service.markEmails("INBOX", [5, 1, 2, 3, 4], ["\\Seen"], "add");
+      expect(mockMessageFlagsAdd).toHaveBeenCalledWith("1:5", ["\\Seen"], { uid: true });
+    });
+  });
+
+  describe("matchEmails", () => {
+    const message = (uid: number, subject: string, date: string) => ({
+      uid,
+      envelope: {
+        subject,
+        from: [{ address: "a@test.com" }],
+        to: [],
+        date: new Date(date),
+        messageId: `<${uid}@test.com>`,
+      },
+      flags: new Set<string>(),
+      bodyStructure: { type: "text/plain" },
+    });
+
+    it("returns every matching UID and fetches nothing without a sample", async () => {
+      mockSearch.mockResolvedValueOnce([9, 3, 7]);
+      const result = await service.matchEmails("INBOX", { from: "a@test.com" });
+
+      expect(result).toEqual({ uids: [3, 7, 9], sample: [] });
+      expect(mockSearch).toHaveBeenCalledWith({ from: "a@test.com" }, { uid: true });
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it("samples the newest matches, by UID where the server has no SORT", async () => {
+      mockSearch.mockResolvedValueOnce([1, 2, 3, 4]);
+      mockFetch.mockReturnValueOnce(
+        (async function* () {
+          // FETCH answers in sequence order, whatever order it was asked in.
+          yield message(3, "Third", "2026-12-03T00:00:00Z");
+          yield message(4, "Fourth", "2026-12-04T00:00:00Z");
+        })(),
+      );
+
+      const result = await service.matchEmails("INBOX", { from: "a" }, 2);
+
+      expect(result.uids).toEqual([1, 2, 3, 4]);
+      expect(mockFetch).toHaveBeenCalledWith("4,3", expect.anything(), { uid: true });
+      expect(result.sample.map((m) => m.uid)).toEqual([4, 3]);
+    });
+
+    it("intersects a query that needs several searches", async () => {
+      mockSearch.mockResolvedValueOnce([1, 2, 3]).mockResolvedValueOnce([2, 3, 4]);
+      const result = await service.matchEmails("INBOX", { subject: "weekly report" });
+      expect(result.uids).toEqual([2, 3]);
+    });
+  });
+
+  describe("archiveEmails", () => {
+    it("marks the messages read, then moves them, on one connection", async () => {
+      const order: string[] = [];
+      mockMessageFlagsAdd.mockImplementationOnce(async () => {
+        order.push("seen");
+        return true;
+      });
+      mockMessageMove.mockImplementationOnce(async () => {
+        order.push("move");
+        return { destination: "Archive" };
+      });
+
+      await service.archiveEmails("INBOX", [4, 5], "Archive");
+
+      expect(mockMessageFlagsAdd).toHaveBeenCalledWith("4,5", ["\\Seen"], { uid: true });
+      expect(mockMessageMove).toHaveBeenCalledWith("4,5", "Archive", { uid: true });
+      expect(order).toEqual(["seen", "move"]);
+      expect(mockConnect).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not move anything when the server refuses the read flag", async () => {
+      mockMessageFlagsAdd.mockResolvedValueOnce(false);
+      await expect(service.archiveEmails("INBOX", [4], "Archive")).rejects.toThrow(/\\Seen/);
+      expect(mockMessageMove).not.toHaveBeenCalled();
+    });
+
+    it("fails when the move is refused", async () => {
+      mockMessageMove.mockResolvedValueOnce(false);
+      await expect(service.archiveEmails("INBOX", [4], "Archive")).rejects.toThrow(/Archive/);
+    });
+  });
+
+  describe("getSpecialUseFolder for \\Archive", () => {
+    it("finds the archive by its special-use flag", async () => {
+      mockList.mockResolvedValueOnce([
+        { path: "INBOX", specialUse: "\\Inbox" },
+        { path: "Saved", specialUse: "\\Archive" },
+      ]);
+      expect(await service.getSpecialUseFolder("\\Archive")).toBe("Saved");
+    });
+
+    it("does not take a folder that is only named Archive", async () => {
+      mockList.mockResolvedValueOnce([
+        { path: "INBOX", specialUse: "\\Inbox" },
+        { path: "Archive" },
+      ]);
+      await expect(service.getSpecialUseFolder("\\Archive")).rejects.toThrow(/Archive/);
+    });
+  });
+
   describe("markEmails", () => {
     it("adds flags to emails", async () => {
       await service.markEmails("INBOX", [101], ["\\Seen"], "add");
