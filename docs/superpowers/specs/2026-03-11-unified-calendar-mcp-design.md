@@ -35,7 +35,7 @@ Both servers MUST return tool results using the standard MCP response structure.
 
 - `content[0].text` contains the **JSON-stringified** tool payload (the response shapes defined per-tool below)
 - No `ok` envelope — the absence of `isError` signals success
-- Pretty-print JSON (`null, 2` indent) for LLM readability
+- Compact JSON, no indent. This was originally pretty-printed (`null, 2`) for LLM readability, reversed in #184: clients put the text block straight into the model's context, where the indentation cost about a third of the bytes in a large search result
 
 ### Error responses
 

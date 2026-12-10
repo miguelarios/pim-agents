@@ -124,7 +124,7 @@ export function ok(text: string): CallToolResult {
  */
 export function structured<T>(payload: T): CallToolResult {
   return {
-    content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+    content: [{ type: "text", text: JSON.stringify(payload) }],
     structuredContent: payload as CallToolResult["structuredContent"],
   };
 }
