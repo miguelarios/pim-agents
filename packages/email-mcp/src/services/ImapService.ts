@@ -10,6 +10,7 @@ import { ImapFlow } from "imapflow";
 import { type Attachment, simpleParser } from "mailparser";
 import { uidSort } from "../imapSort.js";
 import { type SearchParams, buildSearchCriteria, criteriaForServer } from "../search.js";
+import { uidSets } from "../uidSet.js";
 import { toImapError } from "./imapErrors.js";
 
 export interface EmailSummary {
@@ -269,26 +270,7 @@ export class ImapService {
           return summaries.sort((a, b) => (rank.get(a.uid) ?? 0) - (rank.get(b.uid) ?? 0));
         }
 
-        // imapflow's search() accepts a single SearchObject, not an array.
-        // When buildSearchCriteria returns an array (duplicate keys like
-        // multiple subject tokens), run each search separately and intersect.
-        let uids: number[];
-        if (Array.isArray(criteria)) {
-          const uidSets = await Promise.all(
-            criteria.map((c) => client.search(c as any, { uid: true })),
-          );
-          const firstSet = new Set(uidSets[0] || []);
-          for (let i = 1; i < uidSets.length; i++) {
-            const nextSet = new Set(uidSets[i] || []);
-            for (const uid of firstSet) {
-              if (!nextSet.has(uid)) firstSet.delete(uid);
-            }
-          }
-          uids = [...firstSet];
-        } else {
-          const searchResult = await client.search(criteria as any, { uid: true });
-          uids = searchResult || [];
-        }
+        const uids = await this.searchUids(client, criteria);
 
         if (uids.length === 0) return [];
 
@@ -304,6 +286,74 @@ export class ImapService {
         const fetchUids = uids.slice(offset, offset + limit);
         const summaries = await this.fetchSummaries(client, fetchUids);
         return summaries.sort((a, b) => compareSummaries(a, b, sortBy, sortOrder));
+      } finally {
+        lock.release();
+      }
+    } catch (error) {
+      throw toImapError(error, folder);
+    } finally {
+      await client.logout().catch(() => {});
+    }
+  }
+
+  /**
+   * Every UID matching `criteria`, in no particular order.
+   *
+   * imapflow's search() accepts a single SearchObject, not an array. When
+   * buildSearchCriteria returns an array (duplicate keys like multiple
+   * subject tokens), each is searched separately and the results intersected.
+   */
+  private async searchUids(client: ImapFlow, criteria: unknown): Promise<number[]> {
+    if (Array.isArray(criteria)) {
+      const uidSets = await Promise.all(
+        criteria.map((c) => client.search(c as any, { uid: true })),
+      );
+      const firstSet = new Set(uidSets[0] || []);
+      for (let i = 1; i < uidSets.length; i++) {
+        const nextSet = new Set(uidSets[i] || []);
+        for (const uid of firstSet) {
+          if (!nextSet.has(uid)) firstSet.delete(uid);
+        }
+      }
+      return [...firstSet];
+    }
+    const searchResult = await client.search(criteria as any, { uid: true });
+    return searchResult || [];
+  }
+
+  /**
+   * Resolves a search to the full set of UIDs it matches, for a bulk action,
+   * plus the newest `sampleSize` of them as summaries for a dry run.
+   *
+   * Unlike {@link searchEmails} this is not paged: a bulk action has to act
+   * on everything the query names, so every UID comes back. Only the sample
+   * costs a FETCH.
+   */
+  async matchEmails(
+    folder: string,
+    params: SearchParams,
+    sampleSize = 0,
+  ): Promise<{ uids: number[]; sample: EmailSummary[] }> {
+    const client = this.createClient();
+    const built = buildSearchCriteria(params, this.timezone);
+    try {
+      await client.connect();
+      const criteria = criteriaForServer(built, client.capabilities.has("WITHIN"), this.timezone);
+      const lock = await client.getMailboxLock(folder);
+      try {
+        const uids = (await this.searchUids(client, criteria)).sort((a, b) => a - b);
+        if (sampleSize <= 0 || uids.length === 0) return { uids, sample: [] };
+
+        // Newest first, by the server's date order where it has SORT, and by
+        // UID (arrival order) where it does not.
+        const ordered =
+          (await this.sortedUids(client, criteria, "date", "desc")) ?? [...uids].reverse();
+        const page = ordered.slice(0, sampleSize);
+        const rank = new Map(page.map((uid, index) => [uid, index]));
+        const sample = (await this.fetchSummaries(client, page)).sort(
+          (a, b) => (rank.get(a.uid) ?? 0) - (rank.get(b.uid) ?? 0),
+        );
+        return { uids, sample };
       } finally {
         lock.release();
       }
@@ -698,7 +748,7 @@ export class ImapService {
       await client.connect();
       const lock = await client.getMailboxLock(folder);
       try {
-        await this.moveOrThrow(client, uids.join(","), destination);
+        for (const set of uidSets(uids)) await this.moveOrThrow(client, set, destination);
       } finally {
         lock.release();
       }
@@ -720,21 +770,63 @@ export class ImapService {
       await client.connect();
       const lock = await client.getMailboxLock(folder);
       try {
-        const uidRange = uids.join(",");
-        const stored =
-          action === "add"
-            ? await client.messageFlagsAdd(uidRange, flags, { uid: true })
-            : await client.messageFlagsRemove(uidRange, flags, { uid: true });
-        if (!stored) {
-          throw new EmailError(
-            `Could not ${action === "add" ? "set" : "clear"} ${flags.join(", ")} in ${folder}: the server refused, or the folder does not allow these flags (see its PERMANENTFLAGS)`,
-            ErrorCode.OPERATION_FAILED,
-          );
+        for (const set of uidSets(uids)) {
+          await this.storeFlags(client, folder, set, flags, action);
         }
       } finally {
         lock.release();
       }
     } catch (error) {
+      throw toImapError(error, folder);
+    } finally {
+      await client.logout().catch(() => {});
+    }
+  }
+
+  /**
+   * Sets or clears flags on one UID set, failing loudly: imapflow resolves
+   * `false` rather than throwing when the server refuses a STORE.
+   */
+  private async storeFlags(
+    client: ImapFlow,
+    folder: string,
+    uidSet: string,
+    flags: string[],
+    action: "add" | "remove",
+  ): Promise<void> {
+    const stored =
+      action === "add"
+        ? await client.messageFlagsAdd(uidSet, flags, { uid: true })
+        : await client.messageFlagsRemove(uidSet, flags, { uid: true });
+    if (!stored) {
+      throw new EmailError(
+        `Could not ${action === "add" ? "set" : "clear"} ${flags.join(", ")} in ${folder}: the server refused, or the folder does not allow these flags (see its PERMANENTFLAGS)`,
+        ErrorCode.OPERATION_FAILED,
+      );
+    }
+  }
+
+  /**
+   * Marks messages read and moves them to `archiveFolder`, on one connection.
+   *
+   * `\Seen` is stored first, in the source folder, so a message is never in
+   * the archive unread. If the move then fails the messages stay where they
+   * were, read, and the error says the move failed.
+   */
+  async archiveEmails(folder: string, uids: number[], archiveFolder: string): Promise<void> {
+    const client = this.createClient();
+    try {
+      await client.connect();
+      const lock = await client.getMailboxLock(folder);
+      try {
+        const sets = uidSets(uids);
+        for (const set of sets) await this.storeFlags(client, folder, set, ["\\Seen"], "add");
+        for (const set of sets) await this.moveOrThrow(client, set, archiveFolder);
+      } finally {
+        lock.release();
+      }
+    } catch (error) {
+      if (error instanceof EmailError) throw error;
       throw toImapError(error, folder);
     } finally {
       await client.logout().catch(() => {});
@@ -903,6 +995,12 @@ export class ImapService {
     }
   }
 
+  /**
+   * Names tried when no folder carries the special-use flag. `\Archive` is
+   * deliberately absent: archive_email moves mail out of sight, and a folder
+   * that merely happens to be called "Archive" is not proof the server or the
+   * user's client treats it as the archive.
+   */
   private static FALLBACK_NAMES: Record<string, string[]> = {
     "\\Sent": ["Sent", "Sent Messages", "Sent Items", "INBOX.Sent"],
     "\\Drafts": ["Drafts", "Draft", "INBOX.Drafts"],

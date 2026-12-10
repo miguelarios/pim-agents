@@ -116,11 +116,40 @@ export const updateDraftResultSchema = v.object({
   previousRemoved: v.boolean(),
 });
 
-export const moveResultSchema = v.object({
-  status: v.literal("moved"),
-  uids: v.array(v.number()),
-  destination: v.string(),
+/**
+ * What a bulk action by query would do, without doing it. `wouldConfirm` says
+ * whether the real call will stop to ask the user first.
+ */
+export const dryRunResultSchema = v.object({
+  status: v.literal("dry_run"),
+  folder: v.string(),
+  matched: v.number(),
+  /** The newest matches, at most ten. */
+  sample: v.array(emailSummarySchema),
+  wouldConfirm: v.boolean(),
 });
+
+export const moveResultSchema = v.variant("status", [
+  v.object({
+    status: v.literal("moved"),
+    uids: v.array(v.number()),
+    /** How many messages moved. 0 when a query matched nothing. */
+    count: v.number(),
+    destination: v.string(),
+  }),
+  dryRunResultSchema,
+]);
+
+export const archiveResultSchema = v.variant("status", [
+  v.object({
+    status: v.literal("archived"),
+    uids: v.array(v.number()),
+    count: v.number(),
+    /** The folder carrying the `\Archive` special-use flag. */
+    destination: v.string(),
+  }),
+  dryRunResultSchema,
+]);
 
 export const copyResultSchema = v.object({
   status: v.literal("copied"),
@@ -134,12 +163,16 @@ export const copyResultSchema = v.object({
   copied: v.optional(v.array(v.object({ uid: v.number(), destinationUid: v.number() }))),
 });
 
-export const markResultSchema = v.object({
-  status: v.literal("updated"),
-  uids: v.array(v.number()),
-  flags: v.array(v.string()),
-  action: v.picklist(["add", "remove"]),
-});
+export const markResultSchema = v.variant("status", [
+  v.object({
+    status: v.literal("updated"),
+    uids: v.array(v.number()),
+    count: v.number(),
+    flags: v.array(v.string()),
+    action: v.picklist(["add", "remove"]),
+  }),
+  dryRunResultSchema,
+]);
 
 export const deleteResultSchema = v.object({
   status: v.picklist(["permanently_deleted", "moved_to_trash"]),

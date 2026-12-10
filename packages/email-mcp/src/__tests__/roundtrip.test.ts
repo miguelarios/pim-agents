@@ -427,6 +427,64 @@ describe.each<Era>(["legacy", "modern"])("email-mcp over the wire (%s era)", (er
     }
   });
 
+  it("answers a bulk dry run through the advertised outputSchema, writing nothing", async () => {
+    const services = fakeServices();
+    const imap = services.imap as Record<string, unknown>;
+    imap.matchEmails = vi.fn().mockResolvedValue({ uids: [1, 2, 3], sample: [SUMMARY] });
+    imap.markEmails = vi.fn();
+    const { client } = await connect(era, services);
+    const result = await client.callTool({
+      name: "mark_email",
+      arguments: { query: { from: "ada@example.com" }, flags: ["\\Seen"], dryRun: true },
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toEqual({
+      status: "dry_run",
+      folder: "INBOX",
+      matched: 3,
+      sample: [SUMMARY],
+      wouldConfirm: false,
+    });
+    expect(imap.markEmails).not.toHaveBeenCalled();
+  });
+
+  it("rejects a query filter search_emails does not know", async () => {
+    const services = fakeServices();
+    const imap = services.imap as Record<string, unknown>;
+    imap.matchEmails = vi.fn().mockResolvedValue({ uids: [1], sample: [] });
+    imap.moveEmails = vi.fn();
+    const { client } = await connect(era, services);
+    const result = await client
+      .callTool({
+        name: "move_email",
+        arguments: { query: { sender: "ada@example.com" }, destination: "Later" },
+      })
+      .catch((error: Error) => ({ isError: true, thrown: error.message }));
+    expect(result.isError).toBe(true);
+    expect(imap.matchEmails).not.toHaveBeenCalled();
+    expect(imap.moveEmails).not.toHaveBeenCalled();
+  });
+
+  it("confirms a large bulk move with the count, then moves", async () => {
+    const services = fakeServices();
+    const imap = services.imap as Record<string, unknown>;
+    const uids = Array.from({ length: 80 }, (_, i) => i + 1);
+    imap.matchEmails = vi.fn().mockResolvedValue({ uids, sample: [] });
+    imap.moveEmails = vi.fn().mockResolvedValue(undefined);
+    const { client, elicitations } = await connect(era, services);
+    const result = await client.callTool({
+      name: "move_email",
+      arguments: { query: { from: "news@shop.test" }, destination: "Later" },
+    });
+
+    expect(elicitations).toHaveLength(1);
+    expect(elicitations[0]).toContain("80 emails");
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject({ status: "moved", count: 80 });
+    expect(imap.moveEmails).toHaveBeenCalledWith("INBOX", uids, "Later");
+  });
+
   it("confirms before sending, then sends", async () => {
     const services = fakeServices();
     const { client, elicitations } = await connect(era, services);

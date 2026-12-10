@@ -2,6 +2,7 @@ import { realpathSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import {
   type CallToolResult,
+  type ServerContext,
   type ToolDef,
   type ToolResult,
   confirmDestructive,
@@ -18,8 +19,8 @@ import {
 import { htmlToMarkdown, sanitizeEmailHtml } from "../htmlToMarkdown.js";
 import { markdownBodies } from "../markdownBody.js";
 import { attachmentUri, rawEmailUri } from "../resources/imapResources.js";
-import type { SearchParams } from "../search.js";
-import type { EmailFull, ImapService } from "../services/ImapService.js";
+import { type SearchParams, buildSearchCriteria } from "../search.js";
+import type { EmailFull, EmailSummary, ImapService } from "../services/ImapService.js";
 import {
   type ComposeOptions,
   type SmtpService,
@@ -27,6 +28,7 @@ import {
   headerMessageId,
 } from "../services/SmtpService.js";
 import {
+  archiveResultSchema,
   attachmentSchema,
   copyResultSchema,
   createFolderResultSchema,
@@ -592,6 +594,234 @@ function invalid(message: string): CallToolResult {
   return fail("INVALID_INPUT", message);
 }
 
+/**
+ * The filters search_emails takes, shared with the bulk actions' `query` so a
+ * query that was previewed with search_emails selects the same messages.
+ */
+const SEARCH_FILTER_PROPS = {
+  subject: {
+    type: "string",
+    description:
+      "Search subject line. Multiple words are ANDed. Use -term to exclude. Use quotes for exact phrase: '\"weekly report\"'.",
+  },
+  from: {
+    type: "string",
+    description: "Match sender name or email address (substring match).",
+  },
+  to: {
+    type: "string",
+    description: "Match recipient name or email address (substring match).",
+  },
+  cc: { type: "string", description: "Match CC recipient (substring match)." },
+  bcc: { type: "string", description: "Match BCC recipient (substring match)." },
+  body: {
+    type: "string",
+    description:
+      "Search body text. Multiple words are ANDed. Use -term to exclude. Use quotes for exact phrase: '\"project update\"'.",
+  },
+  hasWords: {
+    type: "string",
+    description:
+      'Search all message content (headers + body, IMAP TEXT). Multiple words are ANDed. Use quotes for exact phrase. Use -term for exclusion. Examples: "budget", "report -draft", \'"quarterly report"\'.',
+  },
+  since: {
+    type: "string",
+    description:
+      "Emails on or after this date (YYYY-MM-DD), from midnight in the configured time zone. A date-time with no offset is read in that zone too.",
+  },
+  before: {
+    type: "string",
+    description:
+      "Emails before this date (YYYY-MM-DD), up to midnight in the configured time zone.",
+  },
+  unread: {
+    type: "boolean",
+    description:
+      'Filter by unread status. true matches unread only, false matches read only. Omit to match both — do not send false to mean "any".',
+  },
+  flagged: {
+    type: "boolean",
+    description:
+      'Filter by flagged/starred status. true matches flagged only, false matches unflagged only. Omit to match both — do not send false to mean "any".',
+  },
+  hasAttachment: {
+    type: "boolean",
+    description:
+      "true matches emails with attachments. false is not a filter (IMAP cannot express it) and matches both. Omit to match both.",
+  },
+  tags: {
+    type: "array",
+    items: { type: "string" },
+    description: "Filter by IMAP keyword flags.",
+  },
+} as const;
+
+const QUERY_PROP = {
+  type: "object",
+  properties: SEARCH_FILTER_PROPS,
+  additionalProperties: false,
+  description:
+    "Act on every message in the folder that matches these filters, instead of naming uids. Takes the same filters as search_emails, combined with AND; at least one is required. Pair with dryRun to see the match count and a sample first.",
+} as const;
+
+const DRY_RUN_PROP = {
+  type: "boolean",
+  description:
+    "With query: report how many messages match, a sample of the newest, and whether the real call would ask for confirmation, without changing anything.",
+} as const;
+
+/** Matches shown by a dry run. */
+const DRY_RUN_SAMPLE = 10;
+
+/** Default for EMAIL_BULK_CONFIRM_ABOVE. */
+export const DEFAULT_BULK_CONFIRM_ABOVE = 50;
+
+/**
+ * Matches above which an action by query asks the user first. `0` asks for
+ * every query that matches anything; an unparseable value falls back to the
+ * default rather than switching the guard off.
+ */
+function bulkConfirmAbove(): number {
+  const raw = process.env.EMAIL_BULK_CONFIRM_ABOVE;
+  if (raw === undefined || raw.trim() === "") return DEFAULT_BULK_CONFIRM_ABOVE;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 0) return DEFAULT_BULK_CONFIRM_ABOVE;
+  return parsed;
+}
+
+/** The selector every bulk action takes: explicit UIDs, or a query. */
+interface BulkSelector {
+  folder?: string;
+  uids?: number[];
+  query?: SearchParams;
+  dryRun?: boolean;
+}
+
+type Selection =
+  | { status: "proceed"; uids: number[]; byQuery: boolean }
+  | { status: "interrupt"; result: ToolResult };
+
+/**
+ * Turns `uids` or `query` into the UIDs to act on, answering a dry run and
+ * running the confirmation gate on the way.
+ *
+ * Explicit UIDs pass straight through: the caller has already seen those
+ * messages. A query is resolved here, and asks the user first when it matches
+ * more than EMAIL_BULK_CONFIRM_ABOVE messages, or always when `alwaysConfirm`
+ * says the action is one to be careful with (a move to Trash). The prompt
+ * names the count, which is the number the user is actually agreeing to.
+ *
+ * On a confirmed retry the query runs again, so mail that arrived in between
+ * is included. The gate is re-checked against the new count, but an answer
+ * already given stands — the same as any other confirmed action re-entering
+ * its handler.
+ */
+async function selectMessages(
+  args: BulkSelector,
+  imap: ImapService,
+  ctx: ServerContext,
+  confirm: {
+    key: string;
+    prompt: (count: number, folder: string) => string;
+    alwaysConfirm?: boolean;
+  },
+): Promise<Selection> {
+  const folder = args.folder || "INBOX";
+  const hasUids = args.uids !== undefined;
+  const hasQuery = args.query !== undefined;
+
+  if (hasUids === hasQuery) {
+    return {
+      status: "interrupt",
+      result: invalid("give either uids or query — exactly one of them"),
+    };
+  }
+
+  if (hasUids) {
+    if (!Array.isArray(args.uids) || args.uids.length === 0) {
+      return {
+        status: "interrupt",
+        result: invalid("uids must be a non-empty array of message UIDs"),
+      };
+    }
+    if (args.dryRun) {
+      return {
+        status: "interrupt",
+        result: invalid("dryRun previews a query; with uids the messages are already named"),
+      };
+    }
+    return { status: "proceed", uids: args.uids, byQuery: false };
+  }
+
+  const query = args.query;
+  if (typeof query !== "object" || query === null || Array.isArray(query)) {
+    return { status: "interrupt", result: invalid("query must be an object of search filters") };
+  }
+  // An empty query is "everything in the folder". That is too easy to send by
+  // accident to be the meaning of {}, so it has to be asked for with a filter.
+  // Judged on the criteria the server would get, not on the arguments, so a
+  // value that trims away (a blank tag, a lone "-") cannot slip through.
+  let criteria: ReturnType<typeof buildSearchCriteria>;
+  try {
+    criteria = buildSearchCriteria(query);
+  } catch (err) {
+    return { status: "interrupt", result: toolError(err) };
+  }
+  if (!Array.isArray(criteria) && criteria.all === true && Object.keys(criteria).length === 1) {
+    return {
+      status: "interrupt",
+      result: invalid(
+        "query needs at least one filter — an empty query would select the whole folder",
+      ),
+    };
+  }
+
+  let matched: { uids: number[]; sample: EmailSummary[] };
+  try {
+    matched = await imap.matchEmails(folder, query, args.dryRun ? DRY_RUN_SAMPLE : 0);
+  } catch (err) {
+    return { status: "interrupt", result: toolError(err) };
+  }
+  const count = matched.uids.length;
+  const needsConfirm = count > 0 && (confirm.alwaysConfirm === true || count > bulkConfirmAbove());
+
+  if (args.dryRun) {
+    return {
+      status: "interrupt",
+      result: structured({
+        status: "dry_run" as const,
+        folder,
+        matched: count,
+        sample: matched.sample,
+        wouldConfirm: needsConfirm,
+      }),
+    };
+  }
+
+  if (needsConfirm) {
+    const gate = confirmDestructive(ctx, confirm.key, confirm.prompt(count, folder));
+    if (gate.status === "interrupt") return gate;
+  }
+  return { status: "proceed", uids: matched.uids, byQuery: true };
+}
+
+/**
+ * Whether `destination` is the Trash folder. An account with no Trash cannot
+ * be moving to it, so a lookup failure reads as "no".
+ */
+async function isTrash(imap: ImapService, destination: string): Promise<boolean> {
+  try {
+    return (await imap.getSpecialUseFolder("\\Trash")) === destination;
+  } catch {
+    return false;
+  }
+}
+
+/** "1 email" / "240 emails". */
+function emails(count: number): string {
+  return count === 1 ? "1 email" : `${count} emails`;
+}
+
 const FOLDER_PROP = {
   type: "string",
   description: "IMAP folder. Defaults to INBOX.",
@@ -648,61 +878,7 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
       type: "object",
       properties: {
         folder: { type: "string", description: 'IMAP folder path. Defaults to "INBOX".' },
-        subject: {
-          type: "string",
-          description:
-            "Search subject line. Multiple words are ANDed. Use -term to exclude. Use quotes for exact phrase: '\"weekly report\"'.",
-        },
-        from: {
-          type: "string",
-          description: "Match sender name or email address (substring match).",
-        },
-        to: {
-          type: "string",
-          description: "Match recipient name or email address (substring match).",
-        },
-        cc: { type: "string", description: "Match CC recipient (substring match)." },
-        bcc: { type: "string", description: "Match BCC recipient (substring match)." },
-        body: {
-          type: "string",
-          description:
-            "Search body text. Multiple words are ANDed. Use -term to exclude. Use quotes for exact phrase: '\"project update\"'.",
-        },
-        hasWords: {
-          type: "string",
-          description:
-            'Search all message content (headers + body, IMAP TEXT). Multiple words are ANDed. Use quotes for exact phrase. Use -term for exclusion. Examples: "budget", "report -draft", \'"quarterly report"\'.',
-        },
-        since: {
-          type: "string",
-          description:
-            "Emails on or after this date (YYYY-MM-DD), from midnight in the configured time zone. A date-time with no offset is read in that zone too.",
-        },
-        before: {
-          type: "string",
-          description:
-            "Emails before this date (YYYY-MM-DD), up to midnight in the configured time zone.",
-        },
-        unread: {
-          type: "boolean",
-          description:
-            'Filter by unread status. true matches unread only, false matches read only. Omit to match both — do not send false to mean "any".',
-        },
-        flagged: {
-          type: "boolean",
-          description:
-            'Filter by flagged/starred status. true matches flagged only, false matches unflagged only. Omit to match both — do not send false to mean "any".',
-        },
-        hasAttachment: {
-          type: "boolean",
-          description:
-            "true matches emails with attachments. false is not a filter (IMAP cannot express it) and matches both. Omit to match both.",
-        },
-        tags: {
-          type: "array",
-          items: { type: "string" },
-          description: "Filter by IMAP keyword flags.",
-        },
+        ...SEARCH_FILTER_PROPS,
         limit: { type: "number", description: "Max results to return. Defaults to 50." },
         offset: {
           type: "number",
@@ -1275,7 +1451,8 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
   {
     name: "move_email",
     title: "Move Email",
-    description: "Move one or more emails to a different IMAP folder.",
+    description:
+      "Move emails to a different IMAP folder, either the ones named by uids or every one matching a query (the same filters as search_emails). With a query, dryRun reports the match count and a sample without moving anything; a query matching many messages, or any query moving to Trash, asks the user to confirm with the count first.",
     annotations: {
       readOnlyHint: false,
       destructiveHint: false,
@@ -1286,24 +1463,41 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
       type: "object",
       properties: {
         folder: { type: "string", description: "Source IMAP folder. Defaults to INBOX." },
-        uids: UIDS_PROP("UIDs of emails to move."),
+        uids: UIDS_PROP("UIDs of emails to move. Give this or query."),
+        query: QUERY_PROP,
+        dryRun: DRY_RUN_PROP,
         destination: { type: "string", description: "Destination folder path." },
       },
-      required: ["uids", "destination"],
+      required: ["destination"],
     },
     outputSchema: moveResultSchema,
-    handler: (args: { folder?: string; uids: number[]; destination: string }, { imap }) =>
-      run(async () => {
-        if (!Array.isArray(args.uids) || args.uids.length === 0) {
-          return invalid("uids must be a non-empty array of message UIDs");
-        }
-        await imap.moveEmails(args.folder || "INBOX", args.uids, args.destination);
+    handler: async (args: BulkSelector & { destination: string }, { imap }, ctx) => {
+      const folder = args.folder || "INBOX";
+      if (args.query !== undefined && args.destination === folder) {
+        return invalid(`destination is the source folder (${folder})`);
+      }
+      // A Trash move by query is recoverable, but it is the one bulk move most
+      // likely to be a mistake that goes unnoticed, so it always asks.
+      const toTrash = args.query !== undefined && (await isTrash(imap, args.destination));
+      const selection = await selectMessages(args, imap, ctx, {
+        key: "confirm_bulk_move_email",
+        alwaysConfirm: toTrash,
+        prompt: (count, from) =>
+          `Move ${emails(count)} matching the query from ${from} to ${args.destination}?`,
+      });
+      if (selection.status === "interrupt") return selection.result;
+      const { uids } = selection;
+
+      return run(async () => {
+        if (uids.length > 0) await imap.moveEmails(folder, uids, args.destination);
         return structured({
           status: "moved" as const,
-          uids: args.uids,
+          uids,
+          count: uids.length,
           destination: args.destination,
         });
-      }),
+      });
+    },
   },
   {
     name: "copy_email",
@@ -1358,7 +1552,7 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
     name: "mark_email",
     title: "Mark Email",
     description:
-      'Set or unset flags on one or more emails. Common flags: "\\Seen" (read), "\\Flagged" (starred).',
+      'Set or unset flags on emails, either the ones named by uids or every one matching a query (the same filters as search_emails). Common flags: "\\Seen" (read), "\\Flagged" (starred). With a query, dryRun reports the match count and a sample without changing anything; a query matching many messages asks the user to confirm with the count first.',
     annotations: {
       readOnlyHint: false,
       destructiveHint: false,
@@ -1369,7 +1563,9 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
       type: "object",
       properties: {
         folder: FOLDER_PROP,
-        uids: UIDS_PROP("UIDs of emails to modify."),
+        uids: UIDS_PROP("UIDs of emails to modify. Give this or query."),
+        query: QUERY_PROP,
+        dryRun: DRY_RUN_PROP,
         flags: {
           type: "array",
           items: { type: "string" },
@@ -1381,29 +1577,93 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
           description: 'Whether to add or remove the flags. Defaults to "add".',
         },
       },
-      required: ["uids", "flags"],
+      required: ["flags"],
     },
     outputSchema: markResultSchema,
-    handler: (
-      args: { folder?: string; uids: number[]; flags: string[]; action?: "add" | "remove" },
+    handler: async (
+      args: BulkSelector & { flags: string[]; action?: "add" | "remove" },
       { imap },
-    ) =>
-      run(async () => {
-        if (!Array.isArray(args.uids) || args.uids.length === 0) {
-          return invalid("uids must be a non-empty array of message UIDs");
+      ctx,
+    ) => {
+      // Checked before the query runs, so a bad call costs no connection.
+      if (!Array.isArray(args.flags) || args.flags.length === 0) {
+        return invalid("flags must be a non-empty array of IMAP flags or keywords");
+      }
+      const action = args.action || "add";
+      const selection = await selectMessages(args, imap, ctx, {
+        key: "confirm_bulk_mark_email",
+        prompt: (count, folder) =>
+          `${action === "add" ? "Set" : "Clear"} ${args.flags.join(", ")} on ${emails(count)} matching the query in ${folder}?`,
+      });
+      if (selection.status === "interrupt") return selection.result;
+      const { uids } = selection;
+
+      return run(async () => {
+        if (uids.length > 0) {
+          await imap.markEmails(args.folder || "INBOX", uids, args.flags, action);
         }
-        if (!Array.isArray(args.flags) || args.flags.length === 0) {
-          return invalid("flags must be a non-empty array of IMAP flags or keywords");
-        }
-        const action = args.action || "add";
-        await imap.markEmails(args.folder || "INBOX", args.uids, args.flags, action);
         return structured({
           status: "updated" as const,
-          uids: args.uids,
+          uids,
+          count: uids.length,
           flags: args.flags,
           action,
         });
-      }),
+      });
+    },
+  },
+  {
+    name: "archive_email",
+    title: "Archive Email",
+    description:
+      "Mark emails read and move them to the archive folder in one step, either the ones named by uids or every one matching a query (the same filters as search_emails). The archive is the folder the server flags as \\Archive; a folder that is only named Archive is not used. With a query, dryRun reports the match count and a sample without changing anything; a query matching many messages asks the user to confirm with the count first.",
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        folder: { type: "string", description: "Source IMAP folder. Defaults to INBOX." },
+        uids: UIDS_PROP("UIDs of emails to archive. Give this or query."),
+        query: QUERY_PROP,
+        dryRun: DRY_RUN_PROP,
+      },
+    },
+    outputSchema: archiveResultSchema,
+    handler: async (args: BulkSelector, { imap }, ctx) => {
+      const folder = args.folder || "INBOX";
+      // Resolved first: with no archive folder there is nothing to preview
+      // either, and the caller should learn that before anything else.
+      let archive: string;
+      try {
+        archive = await imap.getSpecialUseFolder("\\Archive");
+      } catch (err) {
+        return toolError(err);
+      }
+      if (archive === folder) {
+        return invalid(`${folder} is the archive folder already`);
+      }
+      const selection = await selectMessages(args, imap, ctx, {
+        key: "confirm_archive_email",
+        prompt: (count, from) =>
+          `Mark read and archive ${emails(count)} matching the query from ${from} to ${archive}?`,
+      });
+      if (selection.status === "interrupt") return selection.result;
+      const { uids } = selection;
+
+      return run(async () => {
+        if (uids.length > 0) await imap.archiveEmails(folder, uids, archive);
+        return structured({
+          status: "archived" as const,
+          uids,
+          count: uids.length,
+          destination: archive,
+        });
+      });
+    },
   },
   {
     name: "delete_email",

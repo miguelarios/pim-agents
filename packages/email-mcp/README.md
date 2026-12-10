@@ -48,6 +48,9 @@ Optional env vars: `IMAP_PORT` (default 993), `IMAP_SECURE` (default true), `SMT
   value falls back to the default rather than disabling the guard. Base64 adds a third on
   top, and most clients put a tool result straight into the model's context, so raise it
   deliberately.
+- `EMAIL_BULK_CONFIRM_ABOVE` — matches above which `move_email`, `mark_email` or
+  `archive_email` given a `query` asks the user to confirm, naming the count. Defaults to
+  `50`; `0` asks for every query that matches anything. Explicit `uids` are never gated.
 - `EMAIL_ATTACHMENT_DIR` — directory that gates `send_email` file attachments. Path-based attachments (`attachments[].path`) are rejected unless this is set, and only files resolving inside it are allowed. Use `attachments[].content` for inline content without setting this.
 - `URL_RESOLVE_TIMEOUT` — milliseconds allowed for each link-resolution fetch. Default `10000`.
 - `URL_RESOLVE_DISABLE` — set to `1`/`true` to skip network link-resolution when rendering email to markdown; links are left unresolved in the output.
@@ -106,9 +109,10 @@ See [docs/tools/email-mcp.md](../../docs/tools/email-mcp.md) for full parameter 
 | `update_draft` | Change a draft's recipients, subject, body or attachments in place, keeping the rest |
 | `send_draft` | Send an existing draft from the Drafts folder |
 | `forward_email` | Forward a message with its attachments and an optional note |
-| `move_email` | Move emails between folders |
+| `move_email` | Move emails between folders, by UID or by search query with a dry run |
 | `copy_email` | Copy emails into another folder, leaving the originals in place |
-| `mark_email` | Set/unset flags (read, unread, flagged) |
+| `mark_email` | Set/unset flags (read, unread, flagged), by UID or by search query with a dry run |
+| `archive_email` | Mark read and move to the `\Archive` folder in one step |
 | `delete_email` | Move to trash or permanently delete |
 | `list_folders` | List all IMAP folders with special-use flags |
 | `create_folder` | Create an IMAP folder |

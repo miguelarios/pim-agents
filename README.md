@@ -8,7 +8,7 @@ All three servers speak MCP revision **2026-07-28** over stdio or Streamable HTT
 
 Every tool declares a `title`, a full set of behaviour annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), and an `outputSchema`; results carry validated `structuredContent` alongside the serialized JSON.
 
-Irreversible operations ask the user to confirm before they run — `send_email`, `send_draft`, `forward_email`, a permanent `delete_email`, `delete_folder`; any `delete_event` that removes the calendar object, `delete_calendar`, `share_calendar`, `unshare_calendar`, and an `update_event` with `span: "future"` that would drop per-occurrence changes; `delete_contact`, `delete_group` and `delete_address_book`. They ask, using the spec's multi round-trip request pattern. Set `PIM_MCP_CONFIRM=off` to skip confirmation in headless or automated use.
+Irreversible operations ask the user to confirm before they run — `send_email`, `send_draft`, `forward_email`, a permanent `delete_email`, `delete_folder`, and a bulk `move_email`, `mark_email` or `archive_email` by query that matches many messages or moves to Trash; any `delete_event` that removes the calendar object, `delete_calendar`, `share_calendar`, `unshare_calendar`, and an `update_event` with `span: "future"` that would drop per-occurrence changes; `delete_contact`, `delete_group` and `delete_address_book`. They ask, using the spec's multi round-trip request pattern. Set `PIM_MCP_CONFIRM=off` to skip confirmation in headless or automated use.
 
 A client that does not support elicitation cannot answer the prompt, so those tools fail fast with `CONFIRMATION_UNSUPPORTED` and point at `PIM_MCP_CONFIRM=off` — rather than returning a question that never reaches anyone.
 
@@ -24,7 +24,7 @@ Each package is versioned independently with semver. [docs/versioning.md](docs/v
 
 ## Tools
 
-### [Email (18 tools)](docs/tools/email-mcp.md)
+### [Email (19 tools)](docs/tools/email-mcp.md)
 
 | Tool | Description |
 |------|-------------|
@@ -35,9 +35,10 @@ Each package is versioned independently with semver. [docs/versioning.md](docs/v
 | `update_draft` | Change a draft's recipients, subject, body or attachments in place, keeping the rest |
 | `send_draft` | Send an existing draft from the Drafts folder (confirms first) |
 | `forward_email` | Forward a message with its attachments and an optional note (confirms before sending) |
-| `move_email` | Move emails between folders |
+| `move_email` | Move emails between folders, by UID or by search query with a dry run |
 | `copy_email` | Copy emails into another folder, leaving the originals in place |
-| `mark_email` | Set/unset flags (read, unread, flagged) |
+| `mark_email` | Set/unset flags (read, unread, flagged), by UID or by search query with a dry run |
+| `archive_email` | Mark read and move to the `\Archive` folder in one step |
 | `delete_email` | Move to trash, or permanently delete (confirms first) |
 | `list_folders` | List all IMAP folders with special-use flags |
 | `create_folder` | Create an IMAP folder |
@@ -125,6 +126,7 @@ Optional email env vars:
 - `IMAP_PORT` (default 993), `IMAP_SECURE` (default true), `SMTP_PORT` (default 465), `SMTP_SECURE` (default true), `SMTP_FROM_NAME`.
 - `TZ` — IANA timezone (e.g. `America/Chicago`) for rendering email dates and reading search dates. Defaults to the host timezone.
 - `EMAIL_MAX_INLINE_BYTES` — bytes above which `download_attachment` and `get_email_raw` return a resource link instead of embedding the payload. Defaults to `262144` (256 KB); `0` links everything.
+- `EMAIL_BULK_CONFIRM_ABOVE` — matches above which a `move_email`, `mark_email` or `archive_email` by `query` asks to confirm, naming the count. Defaults to `50`; `0` asks for every matching query. A move to Trash by query always asks.
 - `EMAIL_ATTACHMENT_DIR` — directory that gates `send_email` file attachments. **Path-based attachments (`attachments[].path`) are rejected unless this is set**, and only files resolving inside it are allowed (a guard against exfiltrating arbitrary files via prompt injection). Use `attachments[].content` for inline content without setting this.
 - `URL_RESOLVE_DISABLE` — set to `1` or `true` to skip all network link-resolution when rendering email to markdown (avoids outbound requests to links in a message). Link/tracker URLs are left unresolved in the output.
 - `URL_RESOLVE_PROXY` — route link resolution through an `http://` or `https://` proxy, so the machine running the server does not hand its IP address to every host an email links to. See [Link resolution and your IP address](packages/email-mcp/README.md#link-resolution-and-your-ip-address).
