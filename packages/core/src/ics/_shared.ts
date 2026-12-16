@@ -187,3 +187,59 @@ export function timeToIso(time: ICAL.Time): string {
   // parse-events layer where the timezone param is known).
   return time.toJSDate().toISOString();
 }
+
+/**
+ * `t` as wall-clock time in `zone`.
+ *
+ * ical.js's `Time#convertToZone` looks up the target zone's offset with the
+ * UTC wall clock as if it were local time, so for the hours between a DST
+ * change in UTC and the same change in local time it picks the offset from
+ * the wrong side (#193). The zone's changes are kept as UTC instants, so this
+ * finds the offset in effect at `t`'s instant directly. A fall-back's first
+ * repeated hour comes out in daylight time, which is how RFC 5545 §3.3.5
+ * reads an ambiguous local time, and a spring-forward's skipped hour is never
+ * produced.
+ */
+export function convertToZone(t: ICAL.Time, zone: ICAL.Timezone): ICAL.Time {
+  if (
+    t.isDate ||
+    zone === ICAL.Timezone.utcTimezone ||
+    zone === ICAL.Timezone.localTimezone ||
+    !zone.component
+  ) {
+    return t.convertToZone(zone);
+  }
+  // Converting *to* UTC reads the source zone with its own local time, which
+  // is the direction ical.js gets right.
+  const utc = t.convertToZone(ICAL.Timezone.utcTimezone);
+  zone._ensureCoverage(utc.year);
+  const changes: Array<{ utcOffset: number; prevUtcOffset: number }> = zone.changes;
+  if (changes.length === 0) return t.convertToZone(zone);
+  const instant = {
+    year: utc.year,
+    month: utc.month,
+    day: utc.day,
+    hour: utc.hour,
+    minute: utc.minute,
+    second: utc.second,
+  };
+  let offset = changes[0].prevUtcOffset;
+  for (const change of changes) {
+    if (ICAL.Timezone._compare_change_fn(instant, change) < 0) break;
+    offset = change.utcOffset;
+  }
+  const local = utc.clone();
+  local.adjust(0, 0, 0, offset);
+  return new ICAL.Time(
+    {
+      year: local.year,
+      month: local.month,
+      day: local.day,
+      hour: local.hour,
+      minute: local.minute,
+      second: local.second,
+      isDate: false,
+    },
+    zone,
+  );
+}

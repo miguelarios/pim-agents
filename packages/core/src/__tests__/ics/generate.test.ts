@@ -3,7 +3,7 @@ import ICAL from "ical.js";
 import { describe, expect, it } from "vitest";
 import "../../ics/_tz-init.js";
 import { IcsGenerateError } from "../../ics/errors.js";
-import { generateEventIcs, generateVTimezoneIcs } from "../../ics/generate.js";
+import { generateEventIcs, generateVTimezoneIcs, toIcalTime } from "../../ics/generate.js";
 import { parseIcsEvents } from "../../ics/parse-events.js";
 
 describe("generateEventIcs — basic round-trip", () => {
@@ -156,5 +156,80 @@ describe("generateEventIcs — shared VTIMEZONE", () => {
       timezone: "America/Chicago",
     });
     expect(shared.toString()).toContain("BEGIN:VTIMEZONE");
+  });
+});
+
+describe("toIcalTime — the hours before a DST change (#193)", () => {
+  const local = (iso: string, tz: string) => toIcalTime(iso, false, tz).toString();
+
+  it("writes the evening before spring-forward in standard time", () => {
+    // 05:30Z on 14 March 2027 is 23:30 CST on the 13th; the change is at 08:00Z.
+    expect(local("2027-03-14T05:30:00.000Z", "America/Chicago")).toBe("2027-03-13T23:30:00");
+    const ics = generateEventIcs({
+      title: "x",
+      start: "2027-03-14T05:30:00.000Z",
+      end: "2027-03-14T06:30:00.000Z",
+      timezone: "America/Chicago",
+    });
+    expect(ics).toContain("DTSTART;TZID=America/Chicago:20270313T233000");
+    expect(ics).toContain("DTEND;TZID=America/Chicago:20270314T003000");
+    expect(parseIcsEvents(ics)[0].start).toBe("2027-03-14T05:30:00.000Z");
+  });
+
+  it("writes the evening before fall-back in daylight time", () => {
+    // 05:30Z on 7 November 2027 is 00:30 CDT; the change is at 07:00Z.
+    expect(local("2027-11-07T05:30:00.000Z", "America/Chicago")).toBe("2027-11-07T00:30:00");
+    // The first 01:30 is still daylight time, which is how RFC 5545 reads it.
+    expect(local("2027-11-07T06:30:00.000Z", "America/Chicago")).toBe("2027-11-07T01:30:00");
+  });
+
+  it("never writes a wall time that the spring-forward skips", () => {
+    expect(local("2027-03-14T07:30:00.000Z", "America/Chicago")).toBe("2027-03-14T01:30:00");
+    expect(local("2027-03-14T08:00:00.000Z", "America/Chicago")).toBe("2027-03-14T03:00:00");
+  });
+
+  it("matches the runtime's own wall clock around every 2027 change, and daily between", () => {
+    const zones = [
+      "America/Chicago",
+      "America/Adak",
+      "America/St_Johns",
+      "Europe/Berlin",
+      "Australia/Lord_Howe",
+      "Pacific/Chatham",
+    ];
+    const HOUR = 3_600_000;
+    const mismatches: string[] = [];
+    for (const tz of zones) {
+      const fmt = new Intl.DateTimeFormat("en-CA", {
+        timeZone: tz,
+        hourCycle: "h23",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      });
+      const wall = (ms: number) => {
+        const p = Object.fromEntries(fmt.formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+        return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}`;
+      };
+      const check = (ms: number) => {
+        const iso = new Date(ms).toISOString();
+        const got = local(iso, tz);
+        const want = wall(ms);
+        if (got !== want) mismatches.push(`${tz} ${iso}: ${got}, want ${want}`);
+      };
+      const offset = (ms: number) => Date.parse(`${wall(ms)}Z`) - ms;
+      for (let day = Date.UTC(2027, 0, 1); day < Date.UTC(2028, 0, 1); day += 24 * HOUR) {
+        check(day + 12 * HOUR);
+        if (offset(day) === offset(day + 24 * HOUR)) continue;
+        // A change falls in this UTC day: every 15 minutes, from 14 hours
+        // either side, covers the whole window where the zone's offset and
+        // the UTC wall clock disagree about which side of it they're on.
+        for (let ms = day - 14 * HOUR; ms < day + 38 * HOUR; ms += 15 * 60_000) check(ms);
+      }
+    }
+    expect(mismatches.slice(0, 5)).toEqual([]);
   });
 });
