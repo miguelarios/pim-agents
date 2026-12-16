@@ -197,12 +197,16 @@ export function timeToIso(time: ICAL.Time): string {
  * the wrong side (#193). The zone's changes are kept as UTC instants, so this
  * finds the offset in effect at `t`'s instant directly. A fall-back's first
  * repeated hour comes out in daylight time, which is how RFC 5545 §3.3.5
- * reads an ambiguous local time, and a spring-forward's skipped hour is never
- * produced.
+ * reads an ambiguous local time (ical.js's own reader picks standard time
+ * there, so it reads that hour back an hour late), and a spring-forward's
+ * skipped hour is never produced. A floating time is only relabelled, as
+ * ical.js does.
  */
 export function convertToZone(t: ICAL.Time, zone: ICAL.Timezone): ICAL.Time {
   if (
     t.isDate ||
+    !t.zone ||
+    t.zone === ICAL.Timezone.localTimezone ||
     zone === ICAL.Timezone.utcTimezone ||
     zone === ICAL.Timezone.localTimezone ||
     !zone.component
@@ -223,10 +227,13 @@ export function convertToZone(t: ICAL.Time, zone: ICAL.Timezone): ICAL.Time {
     minute: utc.minute,
     second: utc.second,
   };
+  // The last change at or before the instant; before the first, its "from" offset.
   let offset = changes[0].prevUtcOffset;
-  for (const change of changes) {
-    if (ICAL.Timezone._compare_change_fn(instant, change) < 0) break;
-    offset = change.utcOffset;
+  for (let i = changes.length - 1; i >= 0; i--) {
+    if (ICAL.Timezone._compare_change_fn(instant, changes[i]) >= 0) {
+      offset = changes[i].utcOffset;
+      break;
+    }
   }
   const local = utc.clone();
   local.adjust(0, 0, 0, offset);

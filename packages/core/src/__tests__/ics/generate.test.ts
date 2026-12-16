@@ -2,6 +2,7 @@
 import ICAL from "ical.js";
 import { describe, expect, it } from "vitest";
 import "../../ics/_tz-init.js";
+import { convertToZone } from "../../ics/_shared.js";
 import { IcsGenerateError } from "../../ics/errors.js";
 import { generateEventIcs, generateVTimezoneIcs, toIcalTime } from "../../ics/generate.js";
 import { parseIcsEvents } from "../../ics/parse-events.js";
@@ -179,7 +180,8 @@ describe("toIcalTime — the hours before a DST change (#193)", () => {
   it("writes the evening before fall-back in daylight time", () => {
     // 05:30Z on 7 November 2027 is 00:30 CDT; the change is at 07:00Z.
     expect(local("2027-11-07T05:30:00.000Z", "America/Chicago")).toBe("2027-11-07T00:30:00");
-    // The first 01:30 is still daylight time, which is how RFC 5545 reads it.
+    // The first 01:30 is still daylight time; RFC 5545 reads an ambiguous
+    // 01:30 as that first one.
     expect(local("2027-11-07T06:30:00.000Z", "America/Chicago")).toBe("2027-11-07T01:30:00");
   });
 
@@ -231,5 +233,13 @@ describe("toIcalTime — the hours before a DST change (#193)", () => {
       }
     }
     expect(mismatches.slice(0, 5)).toEqual([]);
+  });
+});
+
+describe("convertToZone", () => {
+  it("relabels a floating time instead of reading it as UTC", () => {
+    const floating = ICAL.Time.fromDateTimeString("2027-03-14T10:00:00");
+    const chicago = ICAL.TimezoneService.get("America/Chicago") as ICAL.Timezone;
+    expect(convertToZone(floating, chicago).toString()).toBe("2027-03-14T10:00:00");
   });
 });
