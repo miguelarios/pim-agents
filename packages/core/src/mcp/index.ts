@@ -217,6 +217,15 @@ function asObject(value: unknown): Record<string, unknown> | undefined {
   return value as Record<string, unknown>;
 }
 
+/** How a {@link confirmDestructive} question is labelled. */
+export interface ConfirmOptions {
+  /**
+   * The answer field's label, phrased as the yes/no question it answers:
+   * "Send it?", "Delete them?". Defaults to "Proceed?".
+   */
+  title?: string;
+}
+
 /** The outcome of a {@link confirmDestructive} gate. */
 export type ConfirmOutcome =
   | { status: "proceed" }
@@ -238,12 +247,20 @@ export type ConfirmOutcome =
  * that goes nowhere. Capabilities we cannot read at all are gated as usual —
  * unknown is not the same as unsupported, and the safe reading is to ask.
  *
+ * `message` is the whole question, so it should name the thing being acted on
+ * the way the user knows it: a subject and recipients, not a UID. Clients show
+ * the answer field beside it, labelled with `options.title` ("Send it?",
+ * "Delete them?"; "Proceed?" by default). The field has no description,
+ * because clients print it verbatim and it would only ask the question again
+ * (#199).
+ *
  * Set `PIM_MCP_CONFIRM=off` to skip confirmation entirely (headless use).
  */
 export function confirmDestructive(
   ctx: ServerContext,
   key: string,
   message: string,
+  options: ConfirmOptions = {},
 ): ConfirmOutcome {
   if (process.env.PIM_MCP_CONFIRM === "off") return { status: "proceed" };
 
@@ -291,11 +308,7 @@ export function confirmDestructive(
           requestedSchema: {
             type: "object",
             properties: {
-              confirm: {
-                type: "boolean",
-                title: "Confirm",
-                description: "Set to true to proceed with this irreversible operation.",
-              },
+              confirm: { type: "boolean", title: options.title ?? "Proceed?" },
             },
             required: ["confirm"],
           },
