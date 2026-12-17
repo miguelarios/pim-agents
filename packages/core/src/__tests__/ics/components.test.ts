@@ -1426,3 +1426,25 @@ describe("moveSeriesSlots follows the series into a new zone", () => {
     expect(parseIcsEvents(out, RANGE)).toHaveLength(19);
   });
 });
+
+describe("a zoned series made all-day, the night before a DST change (#193)", () => {
+  it("excludes the day a UTC-form exclusion falls on in the series' zone", () => {
+    // Daily 23:30 Chicago. 05:30Z on 14 March 2027 is 23:30 CST on the 13th,
+    // just before the spring-forward at 08:00Z.
+    const series = generateEventIcs({
+      title: "Late",
+      start: "2027-03-12T05:30:00.000Z",
+      end: "2027-03-12T06:00:00.000Z",
+      uid: "dst-eve@pim-core",
+      recurrenceRule: "FREQ=DAILY;COUNT=3",
+      timezone: "America/Chicago",
+    }).replace("RRULE:FREQ=DAILY;COUNT=3", "RRULE:FREQ=DAILY;COUNT=3\r\nEXDATE:20270314T053000Z");
+    expect(series).toContain("DTSTART;TZID=America/Chicago:20270311T233000");
+    const allDay = updateMasterEventIcs(series, {
+      start: "2027-03-11T00:00:00.000Z",
+      end: "2027-03-12T00:00:00.000Z",
+      allDay: true,
+    });
+    expect(allDay).toContain("EXDATE;VALUE=DATE:20270313");
+  });
+});

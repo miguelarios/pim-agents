@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import ICAL from "ical.js";
 import "./_tz-init.js";
-import { setAlarms, setCategories } from "./_shared.js";
+import { convertToZone, setAlarms, setCategories } from "./_shared.js";
 import { IcsGenerateError } from "./errors.js";
 import { normalizeRecurrenceRule } from "./rrule.js";
 import type { EventCreateProps } from "./types.js";
@@ -19,7 +19,7 @@ export function toIcalTime(iso: string, allDay: boolean, tzid?: string): ICAL.Ti
     const zone = ICAL.TimezoneService.get(tzid);
     if (zone) {
       const utc = ICAL.Time.fromJSDate(date, true);
-      return utc.convertToZone(zone);
+      return convertToZone(utc, zone);
     }
   }
   return ICAL.Time.fromJSDate(date, true);
