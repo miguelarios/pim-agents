@@ -2251,9 +2251,10 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
         // add one so the sent copy, the Sent copy and the reported ID agree (#130).
         //
         // Read before asking, so the question can name the draft by what is in
-        // it rather than its UID (#199). A UID never changes content —
-        // update_draft replaces the message under a new UID — so what the user
-        // approves is exactly what the retried call sends.
+        // it rather than its UID (#199). A UID's content never changes —
+        // update_draft replaces the message under a new UID — so a draft edited
+        // between the question and the retry fails as not found rather than
+        // sending something the user did not see.
         const rawSource = ensureMessageId(
           await imap.fetchRawSource(draftFolder, args.uid),
           smtp.config.smtp.user,
@@ -2318,6 +2319,21 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
   },
 ];
 
+/**
+ * Text from the message itself, made safe to quote inside a question: one
+ * line, no double quotes, at most 120 characters. A decoded subject can carry
+ * newlines and quotes that would otherwise end the question early and push
+ * the real recipients out of view.
+ */
+function shown(text: string): string {
+  const flat = text
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ")
+    .replace(/"/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+  return flat.length > 120 ? `${flat.slice(0, 119)}…` : flat;
+}
+
 /** The bare addresses in a parsed address header, in order. */
 function addressesOf(header: AddressObject | AddressObject[] | undefined): string[] {
   return (Array.isArray(header) ? header : header ? [header] : [])
@@ -2331,14 +2347,18 @@ function addressesOf(header: AddressObject | AddressObject[] | undefined): strin
  * is attached. `"Re: Report" to a@x, cc b@y, with 1 attachment (r.pdf, 4.6 MB)`.
  */
 function describeDraft(parsed: ParsedMail, to: string[], cc: string[], bcc: string[]): string {
-  const subject = parsed.subject ? `"${parsed.subject}"` : "the draft with no subject";
+  const subject = parsed.subject ? `"${shown(parsed.subject)}"` : "the draft with no subject";
   const parts = [`${subject} to ${to.length > 0 ? to.join(", ") : "no one directly"}`];
   if (cc.length > 0) parts.push(`cc ${cc.join(", ")}`);
   if (bcc.length > 0) parts.push(`bcc ${bcc.join(", ")}`);
-  const files = parsed.attachments.filter((a) => a.contentDisposition !== "inline");
+  // Everything that is sent is named, except images the body itself displays.
+  // Disposition alone is not enough: a PDF marked inline still goes out.
+  const files = parsed.attachments.filter(
+    (a) => !(a.related && a.contentType.startsWith("image/")),
+  );
   if (files.length > 0) {
     const listed = files
-      .map((a) => `${a.filename || "unnamed"}, ${formatBytes(a.size)}`)
+      .map((a) => `${a.filename ? shown(a.filename) : "unnamed"}, ${formatBytes(a.size)}`)
       .join("; ");
     parts.push(`with ${files.length} attachment${files.length === 1 ? "" : "s"} (${listed})`);
   }
