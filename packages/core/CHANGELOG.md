@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.3 (2026-12-17)
+
+- **Events in the hours before a DST change are written at the right local time** (#193, #200). Converting a UTC time into a zone looked up the zone's offset as if the UTC clock were local time, so in the hours between the change in UTC and in local time (8 PM to 2 AM in Chicago) the offset came from the wrong side: 2027-03-14T05:30Z was written as 00:30 instead of 23:30 CST. Applies to created and updated events and to series made all-day. A fall-back's first repeated hour is written in daylight time, as RFC 5545 reads it, and a spring-forward's skipped hour is never written.
+
 ## 2.1.2 (2026-12-10)
 
 - **Event times use the runtime's own time-zone rules** (#177, #192). VTIMEZONE definitions are now built from Node's IANA data through `Intl`, on first use of each zone, instead of a bundled 2018 copy (`@touch4it/ical-timezones`, now removed). In about 39 zones the two disagreed, so events were written an hour off; for example 18:00Z in `America/Vancouver` in January 2027 came out as 10:00 instead of 11:00. Every zone matches `Intl` from 1970 to 2050; after 2050, rules still in force carry on.

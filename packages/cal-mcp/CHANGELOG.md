@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.0.4 (2026-12-17)
+
+- **Events on a DST change night are no longer an hour off** (#193). An event created or moved to start in the hours before clocks change (Saturday 8 PM to 2 AM in Chicago, twice a year) was saved an hour late in March and an hour early in November. Comes from `@miguelarios/pim-core` 2.1.3.
+
 ## 4.0.3 (2026-12-10)
 
 - **Events are no longer an hour off in zones whose rules changed since 2018** (#177). Created and moved events are written with the server's own time-zone data, which every calendar client also uses. A moved event in `Europe/Kyiv` or `EST` now keeps its zone instead of switching to `TZ`. Comes from `@miguelarios/pim-core` 2.1.2.
