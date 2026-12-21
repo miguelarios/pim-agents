@@ -413,6 +413,9 @@ describe("calendarTools", () => {
           isRecurring: true,
           recurrenceRule: "FREQ=MONTHLY;BYDAY=3FR",
           organizer: { name: "Kathy", email: "kathy@example.com" },
+          attendees: [
+            { name: null, email: "user@example.com", status: null, role: null, type: "INDIVIDUAL" },
+          ],
         },
         meta: { url: "/cal/chisme.ics", etag: '"c1"' },
       });
@@ -430,7 +433,7 @@ describe("calendarTools", () => {
       expect(message).not.toContain("google.com");
       expect(message).not.toContain("mailbox/");
       expect(message).toContain(
-        "This is Kathy's invitation: whatever you remove, Kathy is usually told you declined it.",
+        "This is Kathy's invitation: whatever you remove, Kathy is usually told you declined it, and restoring it later does not take that back.",
       );
       expect(requestedSchema.properties.confirm).toEqual({
         type: "boolean",
@@ -1793,14 +1796,27 @@ describe("calendarTools", () => {
           isRecurring: true,
           allDay: false,
           organizer: { name: "Kathy", email: "kathy@example.com" },
-          attendees: [],
+          attendees: [
+            { name: null, email: "user@example.com", status: null, role: null, type: "INDIVIDUAL" },
+          ],
         },
         meta: { url: "/cal/standup.ics", etag: '"s1"' },
       });
       const result = await askFor({ span: "all" });
       expect(result.inputRequests.confirm_delete_event.params.message).toMatch(
-        /Only removing just this one can be undone\. This is Kathy's invitation: whatever you remove, Kathy is usually told you declined it\.$/,
+        /This is Kathy's invitation: whatever you remove, Kathy is usually told you declined it, and restoring it later does not take that back\.$/,
       );
+
+      // Excluding one date declines it too, so on an invitation it is asked.
+      const one = await askFor({ span: "this" });
+      expect(one.resultType).toBe("input_required");
+      expect(
+        one.inputRequests.confirm_delete_event.params.requestedSchema.properties.confirm.title,
+      ).toBe("Decline and remove it?");
+      expect(mockService.updateEvent).not.toHaveBeenCalled();
+      const confirmedOne = await askFor({ span: "this" }, confirmed("confirm_delete_event"));
+      expect(confirmedOne.isError).toBeFalsy();
+      expect(mockService.updateEvent.mock.calls[0][2]).toContain("EXDATE");
     });
 
     it("asks the same question for span=all when an occurrence is named (#198)", async () => {

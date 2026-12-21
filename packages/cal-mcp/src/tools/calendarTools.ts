@@ -41,6 +41,7 @@ import {
   deleteTitle,
   describeEvent,
   friendlyInstant,
+  isInvitation,
   quotedTitle,
 } from "../eventLabel.js";
 import { allDayDate, isDateOnly } from "../localDate.js";
@@ -901,7 +902,7 @@ const TOOLS: ReadonlyArray<ToolDef<IcsCalendarBackend>> = [
     name: "delete_event",
     title: "Delete Event",
     description:
-      "Delete a calendar event by UID. Asks the user to confirm first, unless it is excluding a single occurrence of a recurring event (span 'this'), which is recoverable. span 'future' ends a recurring series just before the given occurrence, keeping earlier occurrences and their history. For a recurring event, pass the occurrenceDate the user means: with span 'all' or 'future', the user is then asked to choose between just that occurrence, it and all later ones, or the entire series, starting from the span you passed. Without occurrenceDate, span 'all' can only ask about the whole series.",
+      "Delete a calendar event by UID. Asks the user to confirm first, unless it is excluding a single occurrence of a recurring event (span 'this'), which is recoverable — except on someone else's invitation, where excluding it also declines it. span 'future' ends a recurring series just before the given occurrence, keeping earlier occurrences and their history. For a recurring event, pass the occurrenceDate the user means: with span 'all' or 'future', the user is then asked to choose between just that occurrence, it and all later ones, or the entire series, starting from the span you passed. Without occurrenceDate, span 'all' can only ask about the whole series.",
     annotations: {
       readOnlyHint: false,
       destructiveHint: true,
@@ -971,8 +972,21 @@ const TOOLS: ReadonlyArray<ToolDef<IcsCalendarBackend>> = [
           const objectMeta = { url: rawObj.url, etag: rawObj.etag };
 
           // Excluding one occurrence is recoverable — it can be re-added — so
-          // an explicit span 'this' is not asked about.
+          // an explicit span 'this' is not asked about. Except on an
+          // invitation, where it also sends the organizer a decline for that
+          // date, which re-adding does not take back (#198).
           if (span === "this") {
+            if (isInvitation(existing, account)) {
+              const gate = confirmDestructive(
+                ctx,
+                "confirm_delete_event",
+                told(
+                  `Remove the occurrence on ${friendlyInstant(occurrenceDate, getTimezone())} of ${what} from ${where}?`,
+                ),
+                { title: "Decline and remove it?" },
+              );
+              if (gate.status === "interrupt") return gate.result;
+            }
             await service.updateEvent(
               args.calendar,
               args.uid,
