@@ -14,7 +14,13 @@ import {
   isGroup,
   parseVCard,
 } from "@miguelarios/pim-core";
-import { type ToolDef, confirmDestructive, structured, toolError } from "@miguelarios/pim-core/mcp";
+import {
+  type ToolDef,
+  confirmDestructive,
+  promptText,
+  structured,
+  toolError,
+} from "@miguelarios/pim-core/mcp";
 import type { ContactsBackend } from "../providers/ContactsBackend.js";
 import type { LocatedContact } from "../providers/types.js";
 import { pickPreferred } from "../services/preferred.js";
@@ -371,7 +377,8 @@ export const GROUP_TOOLS: ReadonlyArray<ToolDef<ContactsBackend>> = [
       const gate = confirmDestructive(
         ctx,
         "confirm_delete_group",
-        `Delete the group "${group.fullName}" (${group.members?.length ?? 0} members)? The member contacts are kept. This cannot be undone.`,
+        `Delete the group "${promptText(group.fullName)}" (${group.members?.length ?? 0} members)? The member contacts are kept. This cannot be undone.`,
+        { title: "Delete the group?" },
       );
       if (gate.status === "interrupt") return gate.result;
 

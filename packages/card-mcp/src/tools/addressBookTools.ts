@@ -170,6 +170,7 @@ export const ADDRESS_BOOK_TOOLS: ReadonlyArray<ToolDef<ContactsBackend>> = [
         ctx,
         "confirm_delete_address_book",
         `Permanently delete address book ${label} and ${contactsClause}? This cannot be undone.`,
+        { title: "Delete the address book?" },
       );
       if (gate.status === "interrupt") return gate.result;
 

@@ -177,6 +177,9 @@ describe("confirmation by count", () => {
     const result = await call("move_email", { query: { from: "x" }, destination: "Later" });
     expect(result.resultType).toBe("input_required");
     expect(result.inputRequests.confirm_bulk_move_email.params.message).toMatch(/51 emails/);
+    expect(
+      result.inputRequests.confirm_bulk_move_email.params.requestedSchema.properties.confirm.title,
+    ).toBe("Move them?");
     expect(imap.moveEmails).not.toHaveBeenCalled();
   });
 

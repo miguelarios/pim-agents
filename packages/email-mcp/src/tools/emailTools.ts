@@ -7,6 +7,7 @@ import {
   type ToolResult,
   confirmDestructive,
   fail,
+  promptText,
   structured,
   toolError,
 } from "@miguelarios/pim-core/mcp";
@@ -723,6 +724,8 @@ async function selectMessages(
   confirm: {
     key: string;
     prompt: (count: number, folder: string) => string;
+    /** The answer field's label: "Move them?". */
+    title: string;
     alwaysConfirm?: boolean;
   },
 ): Promise<Selection> {
@@ -799,7 +802,9 @@ async function selectMessages(
   }
 
   if (needsConfirm) {
-    const gate = confirmDestructive(ctx, confirm.key, confirm.prompt(count, folder));
+    const gate = confirmDestructive(ctx, confirm.key, confirm.prompt(count, folder), {
+      title: confirm.title,
+    });
     if (gate.status === "interrupt") return gate;
   }
   return { status: "proceed", uids: matched.uids, byQuery: true };
@@ -1239,7 +1244,8 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
         const gate = confirmDestructive(
           ctx,
           "confirm_send_email",
-          `Send this email to ${recipients}${args.subject ? ` with subject "${args.subject}"` : ""}? This cannot be undone.`,
+          `Send this email to ${recipients}${args.subject ? ` with subject "${promptText(args.subject)}"` : ""}? This cannot be undone.`,
+          { title: "Send it?" },
         );
         if (gate.status === "interrupt") return gate.result;
       }
@@ -1406,7 +1412,8 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
         const gate = confirmDestructive(
           ctx,
           "confirm_forward_email",
-          `Forward "${original.subject || "(no subject)"}" to ${recipients}? This cannot be undone.`,
+          `Forward "${promptText(original.subject || "(no subject)")}" to ${recipients}? This cannot be undone.`,
+          { title: "Forward it?" },
         );
         if (gate.status === "interrupt") return gate.result;
       }
@@ -1481,6 +1488,7 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
       const toTrash = args.query !== undefined && (await isTrash(imap, args.destination));
       const selection = await selectMessages(args, imap, ctx, {
         key: "confirm_bulk_move_email",
+        title: "Move them?",
         alwaysConfirm: toTrash,
         prompt: (count, from) =>
           `Move ${emails(count)} matching the query from ${from} to ${args.destination}?`,
@@ -1592,6 +1600,7 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
       const action = args.action || "add";
       const selection = await selectMessages(args, imap, ctx, {
         key: "confirm_bulk_mark_email",
+        title: "Update them?",
         prompt: (count, folder) =>
           `${action === "add" ? "Set" : "Clear"} ${args.flags.join(", ")} on ${emails(count)} matching the query in ${folder}?`,
       });
@@ -1648,6 +1657,7 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
       }
       const selection = await selectMessages(args, imap, ctx, {
         key: "confirm_archive_email",
+        title: "Archive them?",
         prompt: (count, from) =>
           `Mark read and archive ${emails(count)} matching the query from ${from} to ${archive}?`,
       });
@@ -1705,6 +1715,7 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
           ctx,
           "confirm_delete_email",
           `Permanently delete ${args.uids.length} email(s) from ${args.folder || "INBOX"}? They cannot be recovered.`,
+          { title: "Delete them?" },
         );
         if (gate.status === "interrupt") return gate.result;
       }
@@ -1846,6 +1857,7 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
         `Delete the folder ${path}${
           messages === undefined ? "" : ` and the ${messages} message(s) in it`
         }? This cannot be undone — the messages do not go to Trash.`,
+        { title: "Delete the folder?" },
       );
       if (gate.status === "interrupt") return gate.result;
 
@@ -2232,19 +2244,18 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
       required: ["uid"],
     },
     outputSchema: sendResultSchema,
-    handler: async (args: { uid: number; folder?: string }, { imap, smtp }, ctx) => {
-      const gate = confirmDestructive(
-        ctx,
-        "confirm_send_draft",
-        `Send draft ${args.uid}? Once sent it cannot be recalled.`,
-      );
-      if (gate.status === "interrupt") return gate.result;
-
-      return run(async () => {
+    handler: async (args: { uid: number; folder?: string }, { imap, smtp }, ctx) =>
+      run(async () => {
         const draftFolder = args.folder || (await imap.getSpecialUseFolder("\\Drafts"));
 
         // Fetch raw source. A draft another client saved may lack a Message-ID;
         // add one so the sent copy, the Sent copy and the reported ID agree (#130).
+        //
+        // Read before asking, so the question can name the draft by what is in
+        // it rather than its UID (#199). A UID's content never changes —
+        // update_draft replaces the message under a new UID — so a draft edited
+        // between the question and the retry fails as not found rather than
+        // sending something the user did not see.
         const rawSource = ensureMessageId(
           await imap.fetchRawSource(draftFolder, args.uid),
           smtp.config.smtp.user,
@@ -2252,23 +2263,22 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
 
         // Parse headers for SMTP envelope
         const parsed = await simpleParser(rawSource);
-        const toAddrs = (Array.isArray(parsed.to) ? parsed.to : parsed.to ? [parsed.to] : [])
-          .flatMap((addr) => addr.value)
-          .map((a) => a.address)
-          .filter((a): a is string => !!a);
-        const ccAddrs = (Array.isArray(parsed.cc) ? parsed.cc : parsed.cc ? [parsed.cc] : [])
-          .flatMap((addr) => addr.value)
-          .map((a) => a.address)
-          .filter((a): a is string => !!a);
-        const bccAddrs = (Array.isArray(parsed.bcc) ? parsed.bcc : parsed.bcc ? [parsed.bcc] : [])
-          .flatMap((addr) => addr.value)
-          .map((a) => a.address)
-          .filter((a): a is string => !!a);
+        const toAddrs = addressesOf(parsed.to);
+        const ccAddrs = addressesOf(parsed.cc);
+        const bccAddrs = addressesOf(parsed.bcc);
 
         const allRecipients = [...toAddrs, ...ccAddrs, ...bccAddrs];
         if (allRecipients.length === 0) {
           return invalid("Draft has no recipients — cannot send");
         }
+
+        const gate = confirmDestructive(
+          ctx,
+          "confirm_send_draft",
+          `Send ${describeDraft(parsed, toAddrs, ccAddrs, bccAddrs)}? Once sent it can't be recalled.`,
+          { title: "Send it?" },
+        );
+        if (gate.status === "interrupt") return gate.result;
 
         // Send via SMTP. The envelope still carries bccAddrs (via
         // allRecipients) so the MTA delivers to them, but the Bcc header
@@ -2306,10 +2316,40 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
           messageId: sendResult.messageId,
           folder: sentFolderPath,
         });
-      });
-    },
+      }),
   },
 ];
+
+/** The bare addresses in a parsed address header, in order. */
+function addressesOf(header: AddressObject | AddressObject[] | undefined): string[] {
+  return (Array.isArray(header) ? header : header ? [header] : [])
+    .flatMap((addr) => addr.value)
+    .map((a) => a.address)
+    .filter((a): a is string => !!a);
+}
+
+/**
+ * A draft as a person would recognise it: its subject, who it goes to and what
+ * is attached. `"Re: Report" to a@x, cc b@y, with 1 attachment (r.pdf, 4.6 MB)`.
+ */
+function describeDraft(parsed: ParsedMail, to: string[], cc: string[], bcc: string[]): string {
+  const subject = parsed.subject ? `"${promptText(parsed.subject)}"` : "the draft with no subject";
+  const parts = [`${subject} to ${to.length > 0 ? to.join(", ") : "no one directly"}`];
+  if (cc.length > 0) parts.push(`cc ${cc.join(", ")}`);
+  if (bcc.length > 0) parts.push(`bcc ${bcc.join(", ")}`);
+  // Everything that is sent is named, except images the body itself displays.
+  // Disposition alone is not enough: a PDF marked inline still goes out.
+  const files = parsed.attachments.filter(
+    (a) => !(a.related && a.contentType.startsWith("image/")),
+  );
+  if (files.length > 0) {
+    const listed = files
+      .map((a) => `${a.filename ? promptText(a.filename) : "unnamed"}, ${formatBytes(a.size)}`)
+      .join("; ");
+    parts.push(`with ${files.length} attachment${files.length === 1 ? "" : "s"} (${listed})`);
+  }
+  return parts.join(", ");
+}
 
 function stripBccHeader(raw: Buffer): Buffer {
   const str = raw.toString("latin1");

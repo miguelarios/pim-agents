@@ -224,6 +224,7 @@ export const CALENDAR_MANAGEMENT_TOOLS: ReadonlyArray<ToolDef<CalendarBackend>> 
         ctx,
         "confirm_delete_calendar",
         `Permanently delete calendar "${entry.displayName}" on provider "${entry.provider}" (${entry.url}) and ${eventsClause}? This cannot be undone.`,
+        { title: "Delete the calendar?" },
       );
       if (gate.status === "interrupt") return gate.result;
 
@@ -293,6 +294,7 @@ export const CALENDAR_MANAGEMENT_TOOLS: ReadonlyArray<ToolDef<CalendarBackend>> 
         ctx,
         "confirm_share_calendar",
         `Give ${args.sharee} ${args.access === "read-write" ? "read-write" : "read-only"} access to calendar "${args.calendar}"? The server may send them an invitation.`,
+        { title: "Share it?" },
       );
       if (gate.status === "interrupt") return gate.result;
       return run(async () =>
@@ -330,6 +332,7 @@ export const CALENDAR_MANAGEMENT_TOOLS: ReadonlyArray<ToolDef<CalendarBackend>> 
         ctx,
         "confirm_unshare_calendar",
         `Remove ${args.sharee}'s access to calendar "${args.calendar}"?`,
+        { title: "Remove access?" },
       );
       if (gate.status === "interrupt") return gate.result;
       return run(async () =>

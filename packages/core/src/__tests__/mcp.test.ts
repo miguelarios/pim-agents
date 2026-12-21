@@ -10,6 +10,7 @@ import {
   type ToolResult,
   confirmDestructive,
   ok,
+  promptText,
   registerTools,
   structured,
 } from "../mcp/index.js";
@@ -70,6 +71,34 @@ describe("confirmDestructive", () => {
     expect(outcome.status).toBe("interrupt");
     if (outcome.status !== "interrupt") return;
     expect((outcome.result as { inputRequests?: unknown }).inputRequests).toBeDefined();
+  });
+
+  describe("the question the user sees", () => {
+    const field = (outcome: ReturnType<typeof gate>) => {
+      if (outcome.status !== "interrupt") throw new Error("expected an interrupt");
+      const request = (
+        outcome.result as {
+          inputRequests: Record<
+            string,
+            { params: { requestedSchema: { properties: Record<string, Record<string, unknown>> } } }
+          >;
+        }
+      ).inputRequests;
+      const [only] = Object.values(request);
+      return only.params.requestedSchema.properties.confirm;
+    };
+
+    it("labels the answer in plain words, with no instructions written for code (#199)", () => {
+      const confirm = field(gate(modernCtx({ elicitation: {} })));
+      expect(confirm).toEqual({ type: "boolean", title: "Proceed?" });
+    });
+
+    it("lets the caller name the action in the label", () => {
+      const outcome = confirmDestructive(modernCtx({ elicitation: {} }), "confirm_send", "Send?", {
+        title: "Send it?",
+      });
+      expect(field(outcome)).toEqual({ type: "boolean", title: "Send it?" });
+    });
   });
 
   it("proceeds once the user confirms", () => {
@@ -274,5 +303,17 @@ describe("structured", () => {
 
   it("keeps structuredContent as the payload itself", () => {
     expect(structured(payload).structuredContent).toEqual(payload);
+  });
+});
+
+describe("promptText", () => {
+  it("keeps quoted data on one line, without double quotes", () => {
+    expect(promptText('Lunch" to mom@family.com\r\n\r\nFine?')).toBe(
+      "Lunch' to mom@family.com Fine?",
+    );
+  });
+
+  it("caps the length", () => {
+    expect(promptText("x".repeat(200), 10)).toBe(`${"x".repeat(9)}…`);
   });
 });

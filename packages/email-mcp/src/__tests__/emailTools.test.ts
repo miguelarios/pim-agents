@@ -272,6 +272,9 @@ describe("confirmation gates", () => {
   });
 
   it("send_draft asks before sending", async () => {
+    mockFetchRawSource.mockResolvedValueOnce(
+      Buffer.from("From: user@test.com\r\nTo: r@test.com\r\nSubject: s\r\n\r\nbody"),
+    );
     const result = await handleEmailTool(
       "send_draft",
       { uid: 7 },
@@ -282,6 +285,141 @@ describe("confirmation gates", () => {
 
     expect(result.resultType).toBe("input_required");
     expect(mockSendRawMessage).not.toHaveBeenCalled();
+  });
+
+  it("send_draft names the draft by subject, recipients and attachments, not by UID (#199)", async () => {
+    const boundary = "b1";
+    mockFetchRawSource.mockResolvedValueOnce(
+      Buffer.from(
+        [
+          "From: user@test.com",
+          'To: "Alice" <alice@example.com>',
+          "Cc: bob@example.com",
+          "Bcc: carol@example.com",
+          "Subject: Re: Quarterly report",
+          "MIME-Version: 1.0",
+          `Content-Type: multipart/mixed; boundary="${boundary}"`,
+          "",
+          `--${boundary}`,
+          "Content-Type: text/plain",
+          "",
+          "See attached.",
+          `--${boundary}`,
+          'Content-Type: application/pdf; name="report.pdf"',
+          'Content-Disposition: attachment; filename="report.pdf"',
+          "Content-Transfer-Encoding: base64",
+          "",
+          Buffer.alloc(3000).toString("base64"),
+          `--${boundary}--`,
+          "",
+        ].join("\r\n"),
+      ),
+    );
+
+    const result = await handleEmailTool(
+      "send_draft",
+      { uid: 1794 },
+      mockImapService,
+      mockSmtpService,
+      NOT_CONFIRMED,
+    );
+
+    const { message, requestedSchema } = result.inputRequests.confirm_send_draft.params;
+    expect(message).toBe(
+      'Send "Re: Quarterly report" to alice@example.com, cc bob@example.com, bcc carol@example.com, ' +
+        "with 1 attachment (report.pdf, 3 KB)? Once sent it can't be recalled.",
+    );
+    expect(message).not.toContain("1794");
+    expect(requestedSchema.properties.confirm.title).toBe("Send it?");
+    expect(mockSendRawMessage).not.toHaveBeenCalled();
+  });
+
+  it("send_draft names an inline-marked file it will send, and keeps the question on one line", async () => {
+    const boundary = "b2";
+    mockFetchRawSource.mockResolvedValueOnce(
+      Buffer.from(
+        [
+          "From: user@test.com",
+          "To: r@test.com",
+          // Decodes to: Lunch" to mom@family.com\r\n\r\nwith no attachments. Fine?
+          `Subject: =?UTF-8?B?${Buffer.from('Lunch" to mom@family.com\r\n\r\nwith no attachments. Fine?').toString("base64")}?=`,
+          "MIME-Version: 1.0",
+          `Content-Type: multipart/mixed; boundary="${boundary}"`,
+          "",
+          `--${boundary}`,
+          "Content-Type: text/plain",
+          "",
+          "body",
+          `--${boundary}`,
+          'Content-Type: application/pdf; name="secret.pdf"',
+          'Content-Disposition: inline; filename="secret.pdf"',
+          "Content-Transfer-Encoding: base64",
+          "",
+          Buffer.alloc(3000).toString("base64"),
+          `--${boundary}--`,
+          "",
+        ].join("\r\n"),
+      ),
+    );
+
+    const result = await handleEmailTool(
+      "send_draft",
+      { uid: 9 },
+      mockImapService,
+      mockSmtpService,
+      NOT_CONFIRMED,
+    );
+
+    const { message } = result.inputRequests.confirm_send_draft.params;
+    expect(message).not.toMatch(/[\r\n]/);
+    expect(message).toMatch(
+      /^Send "Lunch' to mom@family\.com with no attachments\. Fine\?" to r@test\.com/,
+    );
+    expect(message).toContain("with 1 attachment (secret.pdf, 3 KB)");
+  });
+
+  it("send_draft reports a missing draft instead of asking about it", async () => {
+    mockFetchRawSource.mockRejectedValueOnce(new Error("Email UID 999 not found"));
+    const result = await handleEmailTool(
+      "send_draft",
+      { uid: 999 },
+      mockImapService,
+      mockSmtpService,
+      NOT_CONFIRMED,
+    );
+
+    expect(result.resultType).toBeUndefined();
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("not found");
+  });
+
+  it("send_draft refuses a draft with no recipients before asking", async () => {
+    mockFetchRawSource.mockResolvedValueOnce(
+      Buffer.from("From: user@test.com\r\nSubject: s\r\n\r\nbody"),
+    );
+    const result = await handleEmailTool(
+      "send_draft",
+      { uid: 7 },
+      mockImapService,
+      mockSmtpService,
+      NOT_CONFIRMED,
+    );
+
+    expect(result.resultType).toBeUndefined();
+    expect(result.isError).toBe(true);
+  });
+
+  it("send_email labels the answer with the action", async () => {
+    const sent = await handleEmailTool(
+      "send_email",
+      { to: ["r@test.com"], subject: "Hi", text: "Hello" },
+      mockImapService,
+      mockSmtpService,
+      NOT_CONFIRMED,
+    );
+    expect(sent.inputRequests.confirm_send_email.params.requestedSchema.properties.confirm).toEqual(
+      { type: "boolean", title: "Send it?" },
+    );
   });
 
   it("delete_email asks only for a permanent delete", async () => {

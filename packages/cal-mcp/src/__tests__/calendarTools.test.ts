@@ -394,6 +394,82 @@ describe("calendarTools", () => {
       expect(mockService.deleteEvent).not.toHaveBeenCalled();
     });
 
+    it("delete_event names the event by title, not UID, and labels the answer (#198)", async () => {
+      mockService.getEventWithMeta.mockResolvedValue({
+        event: {
+          uid: "2goa17124q10ibl5ohsb73hve7@google.com",
+          title: "Kathy / Miguel monthly chisme",
+          start: "2026-03-20T16:00:00.000Z",
+          end: "2026-03-20T16:30:00.000Z",
+          allDay: false,
+          isRecurring: true,
+          recurrenceRule: "FREQ=MONTHLY;BYDAY=3FR",
+          organizer: { name: "Kathy", email: "kathy@example.com" },
+        },
+        meta: { url: "/cal/chisme.ics", etag: '"c1"' },
+      });
+
+      const result = await handleCalendarTool(
+        "delete_event",
+        { calendar: "mailbox/Calendar", uid: "2goa17124q10ibl5ohsb73hve7@google.com" },
+        mockService as any,
+      );
+
+      const { message, requestedSchema } = result.inputRequests.confirm_delete_event.params;
+      expect(message).toMatch(
+        /^Delete the whole series "Kathy \/ Miguel monthly chisme" \(repeats monthly, .*organized by Kathy\) from Calendar\?/,
+      );
+      expect(message).not.toContain("google.com");
+      expect(message).not.toContain("mailbox/");
+      expect(requestedSchema.properties.confirm).toEqual({
+        type: "boolean",
+        title: "Delete the series?",
+      });
+      expect(mockService.deleteEvent).not.toHaveBeenCalled();
+    });
+
+    it("delete_event span=all deletes the object it described, once confirmed", async () => {
+      mockService.getEventWithMeta.mockResolvedValue({
+        event: {
+          uid: "evt-1",
+          title: "Dentist",
+          start: "2026-03-20T16:00:00.000Z",
+          end: "2026-03-20T17:00:00.000Z",
+          allDay: false,
+          isRecurring: false,
+          organizer: null,
+        },
+        meta: { url: "/cal/evt-1.ics", etag: '"e1"' },
+      });
+      mockService.deleteEvent.mockResolvedValue(undefined);
+
+      await handleCalendarTool(
+        "delete_event",
+        { calendar: "mailbox/Work", uid: "evt-1" },
+        mockService as any,
+        confirmed("confirm_delete_event"),
+      );
+
+      expect(mockService.deleteEvent).toHaveBeenCalledWith("mailbox/Work", "evt-1", {
+        url: "/cal/evt-1.ics",
+        etag: '"e1"',
+      });
+    });
+
+    it("delete_event reports a missing event instead of asking about it", async () => {
+      mockService.getEventWithMeta.mockRejectedValue(new Error('Event "nope" not found'));
+
+      const result = await handleCalendarTool(
+        "delete_event",
+        { calendar: "mailbox/Work", uid: "nope" },
+        mockService as any,
+      );
+
+      expect(result.resultType).toBeUndefined();
+      expect(result.isError).toBe(true);
+      mockService.getEventWithMeta.mockReset();
+    });
+
     it("delete_event span=this on a NON-recurring event still asks for confirmation", async () => {
       // There is no occurrence to exclude, so this is a full irreversible
       // delete — the narrower-sounding span must not bypass the gate.
@@ -1615,7 +1691,9 @@ describe("calendarTools", () => {
         mockService as any,
       );
       expect(result.resultType).toBe("input_required");
-      expect(JSON.stringify(result.inputRequests.confirm_delete_event)).toContain("2026-04-06");
+      expect(JSON.stringify(result.inputRequests.confirm_delete_event)).toContain(
+        "Mon, Apr 6, 2026",
+      );
       expect(mockService.updateEvent).not.toHaveBeenCalled();
       expect(mockService.deleteEvent).not.toHaveBeenCalled();
     });
