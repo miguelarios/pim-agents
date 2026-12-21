@@ -86,26 +86,42 @@ function readable(value: string | undefined): value is string {
   return typeof value === "string" && (isDateOnly(value) || !Number.isNaN(Date.parse(value)));
 }
 
+/**
+ * An all-day value's calendar day. The parser writes VALUE=DATE as UTC
+ * midnight ("2026-07-01T00:00:00.000Z"), so the day is the UTC date; reading
+ * it in the server's zone would put it a day early anywhere west of UTC.
+ */
+function allDayOf(value: string): string | undefined {
+  return /^\d{4}-\d{2}-\d{2}/.exec(value.trim())?.[0];
+}
+
 /** When the event happens, as one phrase; undefined when its times can't be read. */
 function friendlyWhen(event: EventFull, timezone: string): string | undefined {
-  if (!readable(event.start)) return undefined;
   if (event.allDay) {
-    const start = friendlyDate(event.start, timezone);
+    const firstDay = allDayOf(event.start ?? "");
+    if (!firstDay) return undefined;
+    const start = friendlyDate(firstDay, timezone);
     // An all-day DTEND is exclusive: the event's last day is the one before it.
-    const end = dateOnlyInstant(event.end ?? "");
-    const first = dateOnlyInstant(event.start);
+    const first = dateOnlyInstant(firstDay);
+    const end = dateOnlyInstant(allDayOf(event.end ?? "") ?? "");
     if (end && first && end.getTime() - first.getTime() > 86_400_000) {
       const last = new Date(end.getTime() - 86_400_000).toISOString().slice(0, 10);
       return `${start} to ${friendlyDate(last, timezone)}, all day`;
     }
     return `${start}, all day`;
   }
+  if (!readable(event.start)) return undefined;
   if (isDateOnly(event.start)) return friendlyDate(event.start, timezone);
-  const range = readable(event.end)
-    ? `${friendlyTime(event.start, timezone)}–${friendlyTime(event.end, timezone)}`
-    : friendlyTime(event.start, timezone);
-  if (event.isRecurring) return `${range}, first on ${friendlyDate(event.start, timezone)}`;
-  return `${friendlyDate(event.start, timezone)}, ${range}`;
+  const startDay = friendlyDate(event.start, timezone);
+  if (!readable(event.end)) return `${startDay}, ${friendlyTime(event.start, timezone)}`;
+  const endDay = friendlyDate(event.end, timezone);
+  if (endDay !== startDay && !event.isRecurring) {
+    // Spans midnight: name both days, or a Fri–Mon event reads as a few hours.
+    return `${startDay}, ${friendlyTime(event.start, timezone)} to ${endDay}, ${friendlyTime(event.end, timezone)}`;
+  }
+  const range = `${friendlyTime(event.start, timezone)}–${friendlyTime(event.end, timezone)}`;
+  if (event.isRecurring) return `${range}, first on ${startDay}`;
+  return `${startDay}, ${range}`;
 }
 
 /** The event's title, quoted and safe to put inside a question. */

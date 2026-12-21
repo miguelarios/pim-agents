@@ -51,10 +51,30 @@ describe("describeEvent (#198)", () => {
   it("gives an all-day span its last day, not the exclusive end", () => {
     expect(
       describeEvent(
-        event({ title: "Trip", allDay: true, start: "2026-07-01", end: "2026-07-04" }),
-        "UTC",
+        // As the parser writes VALUE=DATE: UTC midnight. Read in Chicago it
+        // must still be July 1, not June 30.
+        event({
+          title: "Trip",
+          allDay: true,
+          start: "2026-07-01T00:00:00.000Z",
+          end: "2026-07-04T00:00:00.000Z",
+        }),
+        "America/Chicago",
       ),
     ).toBe('"Trip" (Wed, Jul 1, 2026 to Fri, Jul 3, 2026, all day)');
+  });
+
+  it("names both days of a timed event that runs past midnight", () => {
+    expect(
+      describeEvent(
+        event({
+          title: "Retreat",
+          start: "2026-03-20T23:00:00.000Z",
+          end: "2026-03-24T01:00:00.000Z",
+        }),
+        "America/Chicago",
+      ),
+    ).toBe('"Retreat" (Fri, Mar 20, 2026, 6:00 PM to Mon, Mar 23, 2026, 8:00 PM)');
   });
 
   it("keeps a hostile title on one line", () => {
