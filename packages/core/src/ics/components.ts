@@ -1,6 +1,7 @@
 import ICAL from "ical.js";
 import "./_tz-init.js";
 import {
+  convertToZone,
   parseAttendees,
   parseCategories,
   parseOrganizer,
@@ -753,7 +754,7 @@ function inZoneOf(t: ICAL.Time, ref: ICAL.Time): ICAL.Time {
   const floating = (z: ICAL.Timezone | undefined | null) => !z || z === ICAL.Timezone.localTimezone;
   if (t.isDate || floating(t.zone) || floating(ref.zone) || t.zone?.tzid === ref.zone?.tzid)
     return t;
-  return t.convertToZone(ref.zone as ICAL.Timezone);
+  return convertToZone(t, ref.zone as ICAL.Timezone);
 }
 
 /**
@@ -830,7 +831,7 @@ function setSlotValues(
       : utcNamed
         ? ICAL.Timezone.utcTimezone
         : null;
-  const written = zoned ? values.map((v) => (v.isDate ? v : v.convertToZone(zoned))) : values;
+  const written = zoned ? values.map((v) => (v.isDate ? v : convertToZone(v, zoned))) : values;
   if (written.length === 1) prop.setValue(written[0]);
   else prop.setValues(written);
   if (
