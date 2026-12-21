@@ -251,7 +251,7 @@ describe.each<Era>(["legacy", "modern"])("card-mcp over the wire (%s era)", (era
     const result = await client.callTool({ name: "delete_contact", arguments: { uid: "u1" } });
 
     expect(elicitations).toHaveLength(1);
-    expect(elicitations[0]).toContain("u1");
+    expect(elicitations[0]).toContain("Alice Smith");
     expect(result.isError).toBeFalsy();
     expect(service.deleteContact.mock.calls[0].slice(0, 2)).toEqual(["book1", "u1"]);
   });

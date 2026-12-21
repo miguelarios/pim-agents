@@ -10,6 +10,7 @@ import {
   type ToolResult,
   confirmDestructive,
   ok,
+  promptText,
   registerTools,
   structured,
 } from "../mcp/index.js";
@@ -302,5 +303,17 @@ describe("structured", () => {
 
   it("keeps structuredContent as the payload itself", () => {
     expect(structured(payload).structuredContent).toEqual(payload);
+  });
+});
+
+describe("promptText", () => {
+  it("keeps quoted data on one line, without double quotes", () => {
+    expect(promptText('Lunch" to mom@family.com\r\n\r\nFine?')).toBe(
+      "Lunch' to mom@family.com Fine?",
+    );
+  });
+
+  it("caps the length", () => {
+    expect(promptText("x".repeat(200), 10)).toBe(`${"x".repeat(9)}…`);
   });
 });

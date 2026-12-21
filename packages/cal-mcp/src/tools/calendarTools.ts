@@ -34,7 +34,8 @@ import {
   structured,
   toolError,
 } from "@miguelarios/pim-core/mcp";
-import { allDayDate, displayTime, isDateOnly } from "../localDate.js";
+import { calendarName, describeEvent, friendlyInstant, quotedTitle } from "../eventLabel.js";
+import { allDayDate, isDateOnly } from "../localDate.js";
 import type { IcsCalendarBackend } from "../providers/CalendarBackend.js";
 import type { EventFull, EventSummary, UnavailableProvider } from "../providers/types.js";
 import { drainDebugTimings } from "../services/CalDavService.js";
@@ -819,7 +820,8 @@ const TOOLS: ReadonlyArray<ToolDef<IcsCalendarBackend>> = [
               const gate = confirmDestructive(
                 ctx,
                 "confirm_update_event",
-                `Changing this and all future occurrences of event ${args.uid} from ${displayTime(occurrenceDate, getTimezone())} discards ${split.droppedOverrides} per-occurrence ${split.droppedOverrides === 1 ? "change" : "changes"} made on or after that date. Continue?`,
+                `Changing ${quotedTitle(existing)} from ${friendlyInstant(occurrenceDate, getTimezone())} onward discards ${split.droppedOverrides} per-occurrence ${split.droppedOverrides === 1 ? "change" : "changes"} made on or after that date. Continue?`,
+                { title: "Continue?" },
               );
               if (gate.status === "interrupt") return gate.result;
             }
@@ -959,7 +961,8 @@ const TOOLS: ReadonlyArray<ToolDef<IcsCalendarBackend>> = [
             const gate = confirmDestructive(
               ctx,
               "confirm_delete_event",
-              `Delete event ${args.uid} from ${args.calendar}? ${displayTime(occurrenceDate, getTimezone())} is its first occurrence, so ending the series there removes it entirely. This cannot be undone.`,
+              `Delete the whole series ${describeEvent(existing, getTimezone(), accountEmail(service, args.calendar))} from ${calendarName(args.calendar)}? ${friendlyInstant(occurrenceDate, getTimezone())} is its first occurrence, so ending the series there removes it entirely. This cannot be undone.`,
+              { title: "Delete the series?" },
             );
             if (gate.status === "interrupt") return gate.result;
             await service.deleteEvent(args.calendar, args.uid, eventMeta);
@@ -969,7 +972,8 @@ const TOOLS: ReadonlyArray<ToolDef<IcsCalendarBackend>> = [
           const gate = confirmDestructive(
             ctx,
             "confirm_delete_event",
-            `Delete the occurrence of event ${args.uid} at ${displayTime(occurrenceDate, getTimezone())} and every later one from ${args.calendar}? Earlier occurrences are kept. This cannot be undone.`,
+            `Delete ${describeEvent(existing, getTimezone(), accountEmail(service, args.calendar))} from ${friendlyInstant(occurrenceDate, getTimezone())} onward, in ${calendarName(args.calendar)}? Earlier occurrences are kept. This cannot be undone.`,
+            { title: "Delete them?" },
           );
           if (gate.status === "interrupt") return gate.result;
 
@@ -1026,7 +1030,8 @@ const TOOLS: ReadonlyArray<ToolDef<IcsCalendarBackend>> = [
           const gate = confirmDestructive(
             ctx,
             "confirm_delete_event",
-            `Delete event ${args.uid} from ${args.calendar}? This cannot be undone.`,
+            `Delete ${describeEvent(existing, getTimezone(), accountEmail(service, args.calendar))} from ${calendarName(args.calendar)}? This cannot be undone.`,
+            { title: "Delete it?" },
           );
           if (gate.status === "interrupt") return gate.result;
 
@@ -1035,16 +1040,25 @@ const TOOLS: ReadonlyArray<ToolDef<IcsCalendarBackend>> = [
         });
       }
 
-      // span="all" — removes the calendar object, series and all.
-      const gate = confirmDestructive(
-        ctx,
-        "confirm_delete_event",
-        `Delete event ${args.uid} from ${args.calendar}? If it recurs, the entire series is removed. This cannot be undone.`,
-      );
-      if (gate.status === "interrupt") return gate.result;
-
+      // span="all" — removes the calendar object, series and all. Read first
+      // so the question names the event, not its UID (#198).
       return run(async () => {
-        await service.deleteEvent(args.calendar, args.uid);
+        const { event: existing, meta: eventMeta } = await service.getEventWithMeta(
+          args.calendar,
+          args.uid,
+        );
+        const what = describeEvent(existing, getTimezone(), accountEmail(service, args.calendar));
+        const gate = confirmDestructive(
+          ctx,
+          "confirm_delete_event",
+          existing.isRecurring
+            ? `Delete the whole series ${what} from ${calendarName(args.calendar)}? Every occurrence is removed. This cannot be undone.`
+            : `Delete ${what} from ${calendarName(args.calendar)}? This cannot be undone.`,
+          { title: existing.isRecurring ? "Delete the series?" : "Delete it?" },
+        );
+        if (gate.status === "interrupt") return gate.result;
+
+        await service.deleteEvent(args.calendar, args.uid, eventMeta);
         return ok({ deleted: true, uid: args.uid });
       });
     },
@@ -1368,3 +1382,15 @@ const TOOLS: ReadonlyArray<ToolDef<IcsCalendarBackend>> = [
 
 /** Every tool, with its time arguments read in TZ (see `zonedArgs`). */
 export const CALENDAR_TOOLS: ReadonlyArray<ToolDef<IcsCalendarBackend>> = TOOLS.map(withZonedArgs);
+
+/**
+ * The account's own address on this calendar's provider, or undefined when it
+ * can't be told. Only used to decide whether an event is someone else's.
+ */
+function accountEmail(service: IcsCalendarBackend, calendarId: string): string | undefined {
+  try {
+    return service.getAccountEmail(calendarId);
+  } catch {
+    return undefined;
+  }
+}

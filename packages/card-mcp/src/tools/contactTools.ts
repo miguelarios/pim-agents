@@ -7,7 +7,13 @@ import {
   isGroup,
   parseVCard,
 } from "@miguelarios/pim-core";
-import { type ToolDef, confirmDestructive, structured, toolError } from "@miguelarios/pim-core/mcp";
+import {
+  type ToolDef,
+  confirmDestructive,
+  promptText,
+  structured,
+  toolError,
+} from "@miguelarios/pim-core/mcp";
 import type { ContactsBackend } from "../providers/ContactsBackend.js";
 import type { ContactUpdates, LocatedContact } from "../providers/types.js";
 import { FULL_NAME_REQUIRED, duplicateContactError } from "../services/CardDavService.js";
@@ -529,7 +535,8 @@ export const CONTACT_TOOLS: ReadonlyArray<ToolDef<ContactsBackend>> = [
       const gate = confirmDestructive(
         ctx,
         "confirm_delete_contact",
-        `Permanently delete ${kind} ${name ? `"${name}" (${args.uid})` : args.uid} from address book "${label}"? This cannot be undone.`,
+        `Permanently delete ${kind} ${name ? `"${promptText(name)}"` : args.uid} from address book "${label}"? This cannot be undone.`,
+        { title: "Delete it?" },
       );
       if (gate.status === "interrupt") return gate.result;
 

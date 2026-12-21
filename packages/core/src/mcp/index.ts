@@ -217,6 +217,23 @@ function asObject(value: unknown): Record<string, unknown> | undefined {
   return value as Record<string, unknown>;
 }
 
+/**
+ * Text taken from the data itself (a subject, an event title, a file name),
+ * made safe to quote inside a confirmation question: one line, no double
+ * quotes, at most `max` characters. Such text can carry newlines and quotes
+ * that would end the question early and push the facts that matter out of
+ * view, so every value quoted into a {@link confirmDestructive} message
+ * should pass through here.
+ */
+export function promptText(text: string, max = 120): string {
+  const flat = text
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ")
+    .replace(/"/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
 /** How a {@link confirmDestructive} question is labelled. */
 export interface ConfirmOptions {
   /**

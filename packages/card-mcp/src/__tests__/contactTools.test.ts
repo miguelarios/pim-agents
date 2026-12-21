@@ -439,7 +439,7 @@ describe("delete_contact confirmation gate", () => {
     const res = await callTool("delete_contact", { uid: "u1", addressBook: "PIM-Test" }, service);
     const message = res.inputRequests.confirm_delete_contact.params.message as string;
     expect(message).toContain('"Alice Smith"');
-    expect(message).toContain("u1");
+    expect(message).not.toContain("u1"); // a UID means nothing to the person answering (#198)
     expect(message).toContain('"PIM-Test"');
     expect(message).toContain("cannot be undone");
   });
@@ -465,7 +465,7 @@ describe("delete_contact confirmation gate", () => {
     });
     const res = await callTool("delete_contact", { uid: "g1", addressBook: "PIM-Test" }, service);
     expect(res.inputRequests.confirm_delete_contact.params.message).toContain(
-      'Permanently delete group "Book Club" (g1)',
+      'Permanently delete group "Book Club" from address book',
     );
   });
 

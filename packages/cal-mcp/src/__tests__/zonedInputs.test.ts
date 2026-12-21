@@ -430,7 +430,7 @@ describe("all-day values keep their local date (#165 review)", () => {
       { calendar: "prov/Cal", uid: "e1", span: "future", occurrenceDate: "2026-11-16T08:30:00" },
       s,
     );
-    expect(JSON.stringify(r)).toContain("2026-11-16T08:30:00-06:00");
+    expect(JSON.stringify(r)).toContain("Mon, Nov 16, 2026, 8:30 AM");
     expect(JSON.stringify(r)).not.toContain("14:30:00.000Z");
   });
 });

@@ -7,6 +7,7 @@ import {
   type ToolResult,
   confirmDestructive,
   fail,
+  promptText,
   structured,
   toolError,
 } from "@miguelarios/pim-core/mcp";
@@ -1243,7 +1244,7 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
         const gate = confirmDestructive(
           ctx,
           "confirm_send_email",
-          `Send this email to ${recipients}${args.subject ? ` with subject "${args.subject}"` : ""}? This cannot be undone.`,
+          `Send this email to ${recipients}${args.subject ? ` with subject "${promptText(args.subject)}"` : ""}? This cannot be undone.`,
           { title: "Send it?" },
         );
         if (gate.status === "interrupt") return gate.result;
@@ -1411,7 +1412,7 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
         const gate = confirmDestructive(
           ctx,
           "confirm_forward_email",
-          `Forward "${original.subject || "(no subject)"}" to ${recipients}? This cannot be undone.`,
+          `Forward "${promptText(original.subject || "(no subject)")}" to ${recipients}? This cannot be undone.`,
           { title: "Forward it?" },
         );
         if (gate.status === "interrupt") return gate.result;
@@ -2319,21 +2320,6 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
   },
 ];
 
-/**
- * Text from the message itself, made safe to quote inside a question: one
- * line, no double quotes, at most 120 characters. A decoded subject can carry
- * newlines and quotes that would otherwise end the question early and push
- * the real recipients out of view.
- */
-function shown(text: string): string {
-  const flat = text
-    .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ")
-    .replace(/"/g, "'")
-    .replace(/\s+/g, " ")
-    .trim();
-  return flat.length > 120 ? `${flat.slice(0, 119)}…` : flat;
-}
-
 /** The bare addresses in a parsed address header, in order. */
 function addressesOf(header: AddressObject | AddressObject[] | undefined): string[] {
   return (Array.isArray(header) ? header : header ? [header] : [])
@@ -2347,7 +2333,7 @@ function addressesOf(header: AddressObject | AddressObject[] | undefined): strin
  * is attached. `"Re: Report" to a@x, cc b@y, with 1 attachment (r.pdf, 4.6 MB)`.
  */
 function describeDraft(parsed: ParsedMail, to: string[], cc: string[], bcc: string[]): string {
-  const subject = parsed.subject ? `"${shown(parsed.subject)}"` : "the draft with no subject";
+  const subject = parsed.subject ? `"${promptText(parsed.subject)}"` : "the draft with no subject";
   const parts = [`${subject} to ${to.length > 0 ? to.join(", ") : "no one directly"}`];
   if (cc.length > 0) parts.push(`cc ${cc.join(", ")}`);
   if (bcc.length > 0) parts.push(`bcc ${bcc.join(", ")}`);
@@ -2358,7 +2344,7 @@ function describeDraft(parsed: ParsedMail, to: string[], cc: string[], bcc: stri
   );
   if (files.length > 0) {
     const listed = files
-      .map((a) => `${a.filename ? shown(a.filename) : "unnamed"}, ${formatBytes(a.size)}`)
+      .map((a) => `${a.filename ? promptText(a.filename) : "unnamed"}, ${formatBytes(a.size)}`)
       .join("; ");
     parts.push(`with ${files.length} attachment${files.length === 1 ? "" : "s"} (${listed})`);
   }
