@@ -7,7 +7,7 @@ MCP server for calendars via CalDAV — query, create, and manage events across 
 Speaks MCP revision **2026-07-28** over stdio or Streamable HTTP, and still serves 2025-era clients from the same tool definitions.
 Every tool declares a `title`, all four behaviour annotations, and an `outputSchema`, and returns validated `structuredContent`.
 
-`delete_event` asks the user to confirm whenever it removes the calendar object — `span: "all"`, and `span: "this"` on a non-recurring event. Excluding one occurrence of a recurring event is recoverable and is not gated. `delete_calendar` always asks, and so does an `update_event` with `span: "future"` that would drop per-occurrence changes. Set `PIM_MCP_CONFIRM=off` to skip confirmation in headless use.
+`delete_event` asks the user to confirm whenever it removes occurrences for good — `span: "all"`, `span: "future"`, and `span: "this"` on a non-recurring event. When the event recurs and an `occurrenceDate` is given, the question is a choice instead: just that occurrence, it and every later one, or the whole series (or Cancel), with the requested span pre-selected. Excluding one occurrence of a recurring event is recoverable and is not gated when asked for directly. `delete_calendar` always asks, and so does an `update_event` with `span: "future"` that would drop per-occurrence changes. Set `PIM_MCP_CONFIRM=off` to skip confirmation in headless use.
 
 Requires Node.js **22.12.0 or newer**.
 

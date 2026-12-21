@@ -119,7 +119,7 @@ type Era = "legacy" | "modern";
  * but a client shape: one that never declared the `elicitation` capability.
  */
 type ElicitAnswer =
-  | { action: "accept"; content: { confirm: boolean } }
+  | { action: "accept"; content: Record<string, string | boolean> }
   | { action: "decline" }
   | { action: "unsupported" };
 
@@ -146,6 +146,7 @@ const open = async (
   );
 
   const elicitations: string[] = [];
+  const schemas: unknown[] = [];
   const elicitAnswer = answer.action === "unsupported" ? undefined : answer;
   const client = new Client(
     { name: "roundtrip-test", version: "0.0.0" },
@@ -157,12 +158,13 @@ const open = async (
   if (elicitAnswer) {
     client.setRequestHandler("elicitation/create", async (req) => {
       elicitations.push(req.params.message as string);
+      schemas.push((req.params as { requestedSchema?: unknown }).requestedSchema);
       return elicitAnswer;
     });
   }
   await client.connect(clientTransport);
 
-  return { client, handle, elicitations };
+  return { client, handle, elicitations, schemas };
 };
 
 const openHandles: Array<{ close: () => Promise<void> }> = [];
@@ -601,7 +603,45 @@ describe.each<Era>(["legacy", "modern"])("cal-mcp over the wire (%s era)", (era)
     expect(service.deleteEvent).not.toHaveBeenCalled();
   });
 
-  it("confirms before ending a series with span=future, then rewrites the object (#41)", async () => {
+  it("lets the user end a series from the occurrence instead (#41, #198)", async () => {
+    const service = fakeService();
+    service.getEventWithMeta.mockResolvedValue({
+      event: { ...EVENT, isRecurring: true },
+      meta: { url: "u", etag: "e" },
+    });
+    const { client, elicitations, schemas } = await connect(era, service, {
+      action: "accept",
+      content: { choice: "future" },
+    });
+    const result = await client.callTool({
+      name: "delete_event",
+      arguments: {
+        calendar: "mailbox/Work",
+        uid: "evt-1",
+        span: "all",
+        occurrenceDate: "2026-08-05T09:00:00.000Z",
+      },
+    });
+
+    expect(elicitations).toHaveLength(1);
+    const choice = (
+      schemas[0] as {
+        properties: Record<string, { oneOf: Array<{ const: string }>; default: string }>;
+      }
+    ).properties.choice;
+    expect(choice.oneOf.map((o) => o.const)).toEqual(["this", "future", "all", "cancel"]);
+    expect(choice.default).toBe("all");
+    expect(result.isError).toBeFalsy();
+    expect(service.updateEvent).toHaveBeenCalledWith(
+      "mailbox/Work",
+      "evt-1",
+      expect.stringContaining("UNTIL=20260805T085959Z"),
+      { url: "u", etag: "e" },
+    );
+    expect(service.deleteEvent).not.toHaveBeenCalled();
+  });
+
+  it("lets the user narrow a series delete to one occurrence (#198)", async () => {
     const service = fakeService();
     service.getEventWithMeta.mockResolvedValue({
       event: { ...EVENT, isRecurring: true },
@@ -609,7 +649,7 @@ describe.each<Era>(["legacy", "modern"])("cal-mcp over the wire (%s era)", (era)
     });
     const { client, elicitations } = await connect(era, service, {
       action: "accept",
-      content: { confirm: true },
+      content: { choice: "this" },
     });
     const result = await client.callTool({
       name: "delete_event",
@@ -626,9 +666,34 @@ describe.each<Era>(["legacy", "modern"])("cal-mcp over the wire (%s era)", (era)
     expect(service.updateEvent).toHaveBeenCalledWith(
       "mailbox/Work",
       "evt-1",
-      expect.stringContaining("UNTIL=20260805T085959Z"),
+      expect.stringContaining("EXDATE"),
       { url: "u", etag: "e" },
     );
+    expect(service.deleteEvent).not.toHaveBeenCalled();
+  });
+
+  it("changes nothing when the user picks Cancel (#198)", async () => {
+    const service = fakeService();
+    service.getEventWithMeta.mockResolvedValue({
+      event: { ...EVENT, isRecurring: true },
+      meta: { url: "u", etag: "e" },
+    });
+    const { client, elicitations } = await connect(era, service, {
+      action: "accept",
+      content: { choice: "cancel" },
+    });
+    const result = await client.callTool({
+      name: "delete_event",
+      arguments: {
+        calendar: "mailbox/Work",
+        uid: "evt-1",
+        occurrenceDate: "2026-08-05T09:00:00.000Z",
+      },
+    });
+
+    expect(elicitations).toHaveLength(1);
+    expect(result.isError).toBe(true);
+    expect(service.updateEvent).not.toHaveBeenCalled();
     expect(service.deleteEvent).not.toHaveBeenCalled();
   });
 

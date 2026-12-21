@@ -6,6 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { calendarListSchema, eventListSchema } from "../tools/calendarSchemas.js";
 import { CALENDAR_TOOLS } from "../tools/calendarTools.js";
 
+/** A context that picks `choice` on a delete_event span question. */
+const chose = (choice: string) =>
+  ({
+    mcpReq: {
+      inputResponses: { confirm_delete_event: { action: "accept", content: { choice } } },
+    },
+  }) as unknown as ServerContext;
+
 /** A context that answers any confirmation prompt with "yes". */
 const confirmed = (key: string) =>
   ({
@@ -1708,7 +1716,7 @@ describe("calendarTools", () => {
           occurrenceDate: "2026-04-06T15:00:00.000Z",
         },
         mockService as any,
-        confirmed("confirm_delete_event"),
+        chose("future"),
       );
       expect(result.isError).toBeFalsy();
       expect(JSON.parse(result.content[0].text)).toEqual({ deleted: true, uid: "standup" });
@@ -1733,7 +1741,7 @@ describe("calendarTools", () => {
           occurrenceDate: "2026-03-02T15:00:00.000Z",
         },
         mockService as any,
-        confirmed("confirm_delete_event"),
+        chose("all"),
       );
       expect(result.isError).toBeFalsy();
       expect(mockService.updateEvent).not.toHaveBeenCalled();
@@ -1741,6 +1749,109 @@ describe("calendarTools", () => {
         url: "/cal/standup.ics",
         etag: '"s1"',
       });
+    });
+
+    const askFor = (args: Record<string, unknown>, ctx?: ServerContext) =>
+      handleCalendarTool(
+        "delete_event",
+        {
+          calendar: "prov/Cal",
+          uid: "standup",
+          occurrenceDate: "2026-04-06T15:00:00.000Z",
+          ...args,
+        },
+        mockService as any,
+        ctx,
+      );
+    const choiceField = (result: any) =>
+      result.inputRequests.confirm_delete_event.params.requestedSchema.properties.choice;
+
+    it("asks which occurrences to delete, starting from the requested span (#198)", async () => {
+      const result = await askFor({ span: "future" });
+      expect(result.resultType).toBe("input_required");
+      const field = choiceField(result);
+      expect(field.title).toBe("Delete which?");
+      expect(field.default).toBe("future");
+      expect(field.oneOf).toEqual([
+        { const: "this", title: expect.stringMatching(/^Just this one \(Mon, Apr 6, 2026/) },
+        { const: "future", title: "This and all later ones" },
+        { const: "all", title: "The entire series" },
+        { const: "cancel", title: "Cancel" },
+      ]);
+      expect(mockService.updateEvent).not.toHaveBeenCalled();
+      expect(mockService.deleteEvent).not.toHaveBeenCalled();
+    });
+
+    it("asks the same question for span=all when an occurrence is named (#198)", async () => {
+      const result = await askFor({ span: "all" });
+      expect(choiceField(result).default).toBe("all");
+      expect(mockService.deleteEvent).not.toHaveBeenCalled();
+    });
+
+    it("does not offer 'this and later' when that would be the whole series", async () => {
+      const result = await askFor({ span: "future", occurrenceDate: "2026-03-02T15:00:00.000Z" });
+      const field = choiceField(result);
+      expect(field.oneOf.map((o: { const: string }) => o.const)).toEqual(["this", "all", "cancel"]);
+      expect(field.default).toBe("all");
+      expect(result.inputRequests.confirm_delete_event.params.message).toContain(
+        "is its first occurrence",
+      );
+    });
+
+    it("excludes just the occurrence when the user picks it", async () => {
+      const result = await askFor({ span: "all" }, chose("this"));
+      expect(result.isError).toBeFalsy();
+      expect(mockService.deleteEvent).not.toHaveBeenCalled();
+      const [, , ics, meta] = mockService.updateEvent.mock.calls[0];
+      expect(ics).toContain("EXDATE");
+      expect(ics).not.toContain("UNTIL=");
+      expect(meta).toEqual({ url: "/cal/standup.ics", etag: '"s1"' });
+    });
+
+    it("deletes the whole series when the user picks it", async () => {
+      const result = await askFor({ span: "future" }, chose("all"));
+      expect(result.isError).toBeFalsy();
+      expect(mockService.updateEvent).not.toHaveBeenCalled();
+      expect(mockService.deleteEvent).toHaveBeenCalledWith("prov/Cal", "standup", {
+        url: "/cal/standup.ics",
+        etag: '"s1"',
+      });
+    });
+
+    it.each([
+      ["Cancel", chose("cancel")],
+      ["an answer that was not offered", chose("everything")],
+      ["a yes/no answer to the old question", confirmed("confirm_delete_event")],
+    ])("changes nothing on %s", async (_label, ctx) => {
+      const result = await askFor({ span: "all" }, ctx);
+      expect(result.isError).toBe(true);
+      expect(JSON.parse(result.content[0].text).error).toBe("CONFIRMATION_DECLINED");
+      expect(mockService.updateEvent).not.toHaveBeenCalled();
+      expect(mockService.deleteEvent).not.toHaveBeenCalled();
+    });
+
+    it("does not offer 'this and later' once that option is gone, even if answered", async () => {
+      const result = await askFor(
+        { span: "future", occurrenceDate: "2026-03-02T15:00:00.000Z" },
+        chose("future"),
+      );
+      expect(result.isError).toBe(true);
+      expect(mockService.updateEvent).not.toHaveBeenCalled();
+      expect(mockService.deleteEvent).not.toHaveBeenCalled();
+    });
+
+    it("does what was asked without a question when PIM_MCP_CONFIRM=off", async () => {
+      vi.stubEnv("PIM_MCP_CONFIRM", "off");
+      const result = await askFor({ span: "future" });
+      expect(result.isError).toBeFalsy();
+      expect(mockService.updateEvent.mock.calls[0][2]).toContain("UNTIL=20260406T145959Z");
+    });
+
+    it("still excludes one occurrence for span=this without asking", async () => {
+      const result = await askFor({ span: "this" });
+      expect(result.resultType).toBeUndefined();
+      expect(result.isError).toBeFalsy();
+      expect(mockService.updateEvent.mock.calls[0][2]).toContain("EXDATE");
     });
 
     it("rejects span=future without occurrenceDate", async () => {
