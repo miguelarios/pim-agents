@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   type ServerContext,
   type ToolResult,
+  chooseDestructive,
   confirmDestructive,
   ok,
   promptText,
@@ -158,6 +159,89 @@ describe("confirmDestructive", () => {
       const [block] = (outcome.result as { content: Array<{ text: string }> }).content;
       expect(JSON.parse(block.text).error).toBe("CONFIRMATION_UNSUPPORTED");
     });
+  });
+});
+
+describe("chooseDestructive", () => {
+  const SPANS = [
+    { value: "this", title: "Just this one" },
+    { value: "all", title: "The entire series" },
+  ] as const;
+  const choose = (ctx: ServerContext, preset: "this" | "all" = "all") =>
+    chooseDestructive(ctx, "confirm_span", "Delete which?", {
+      choices: SPANS,
+      default: preset,
+      title: "Delete which?",
+    });
+  const answered = (content: unknown, action = "accept") =>
+    modernCtx({ elicitation: {} }, { confirm_span: { action, content } });
+
+  it("asks a titled single-select with Cancel last and the requested answer pre-selected", () => {
+    const outcome = choose(modernCtx({ elicitation: {} }), "this");
+    if (outcome.status !== "interrupt") throw new Error("expected an interrupt");
+    const request = (
+      outcome.result as {
+        inputRequests: Record<string, { params: { requestedSchema: Record<string, unknown> } }>;
+      }
+    ).inputRequests.confirm_span;
+    expect(request.params.requestedSchema).toEqual({
+      type: "object",
+      properties: {
+        choice: {
+          type: "string",
+          title: "Delete which?",
+          oneOf: [
+            { const: "this", title: "Just this one" },
+            { const: "all", title: "The entire series" },
+            { const: "cancel", title: "Cancel" },
+          ],
+          default: "this",
+        },
+      },
+      required: ["choice"],
+    });
+  });
+
+  it("returns the answer the user picked", () => {
+    expect(choose(answered({ choice: "this" }))).toEqual({ status: "chosen", value: "this" });
+  });
+
+  it.each([
+    ["Cancel", answered({ choice: "cancel" })],
+    ["an answer that was not offered", answered({ choice: "everything" })],
+    ["a yes/no answer", answered({ confirm: true })],
+    ["no content", answered(undefined)],
+    ["a decline", answered({ choice: "all" }, "decline")],
+  ])("refuses on %s", (_label, ctx) => {
+    const outcome = choose(ctx);
+    if (outcome.status !== "interrupt") throw new Error("expected an interrupt");
+    const [block] = (outcome.result as { content: Array<{ text: string }> }).content;
+    expect(JSON.parse(block.text).error).toBe("CONFIRMATION_DECLINED");
+  });
+
+  it("fails instead of asking a client without elicitation", () => {
+    const outcome = choose(modernCtx({}));
+    if (outcome.status !== "interrupt") throw new Error("expected an interrupt");
+    const [block] = (outcome.result as { content: Array<{ text: string }> }).content;
+    expect(JSON.parse(block.text).error).toBe("CONFIRMATION_UNSUPPORTED");
+  });
+
+  it("takes the requested answer when PIM_MCP_CONFIRM=off", () => {
+    process.env.PIM_MCP_CONFIRM = "off";
+    expect(choose(modernCtx({}), "this")).toEqual({ status: "chosen", value: "this" });
+  });
+
+  it("rejects a default that is not offered, and a caller's own 'cancel'", () => {
+    const ctx = modernCtx({ elicitation: {} });
+    expect(() =>
+      chooseDestructive(ctx, "k", "?", { choices: SPANS, default: "future" as "all" }),
+    ).toThrow();
+    expect(() =>
+      chooseDestructive(ctx, "k", "?", {
+        choices: [{ value: "cancel", title: "Stop" }],
+        default: "cancel",
+      }),
+    ).toThrow();
   });
 });
 
