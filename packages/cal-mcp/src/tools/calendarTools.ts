@@ -945,9 +945,15 @@ const TOOLS: ReadonlyArray<ToolDef<IcsCalendarBackend>> = [
           );
         }
 
-        if (existing.isRecurring && args.occurrenceDate) {
-          const occurrenceDate = seriesOccurrence(args.occurrenceDate, existing.allDay);
-          const invalidDate = checkOccurrenceDate(occurrenceDate);
+        const occurrenceDate =
+          existing.isRecurring && args.occurrenceDate
+            ? seriesOccurrence(args.occurrenceDate, existing.allDay)
+            : undefined;
+        const invalidDate = occurrenceDate ? checkOccurrenceDate(occurrenceDate) : undefined;
+
+        // span 'all' never needed the occurrence, so one that can't be read
+        // only costs the choice: the whole-series question below still runs.
+        if (occurrenceDate && !(span === "all" && invalidDate)) {
           if (invalidDate) return invalidDate;
           const rawObj = await service.fetchRawCalendarObject(args.calendar, args.uid);
           const objectMeta = { url: rawObj.url, etag: rawObj.etag };
@@ -970,12 +976,22 @@ const TOOLS: ReadonlyArray<ToolDef<IcsCalendarBackend>> = [
           // `null`: nothing would remain, because the cut is at or before the
           // first occurrence. "This and later ones" would then be the whole
           // series, so it is not offered as something different.
-          const truncated = truncateRecurrenceIcs(rawObj.data, occurrenceDate, existing.allDay);
+          // `undefined`: the series can't be cut at all — it repeats by RDATE
+          // only, or the object holds overrides without a master. Then only
+          // "just this one" and "the entire series" are offered; a 'future'
+          // request fails as it always has.
+          let truncated: string | null | undefined;
+          try {
+            truncated = truncateRecurrenceIcs(rawObj.data, occurrenceDate, existing.allDay);
+          } catch (err) {
+            if (span === "future" || !(err instanceof IcsParseError)) throw err;
+            truncated = undefined;
+          }
           const when = friendlyInstant(occurrenceDate, getTimezone());
           const choices: Array<{ value: Span; title: string }> = [
             { value: "this", title: `Just this one (${when})` },
           ];
-          if (truncated !== null) {
+          if (typeof truncated === "string") {
             choices.push({ value: "future", title: "This and all later ones" });
           }
           choices.push({ value: "all", title: "The entire series" });
@@ -985,7 +1001,9 @@ const TOOLS: ReadonlyArray<ToolDef<IcsCalendarBackend>> = [
             "confirm_delete_event",
             truncated === null
               ? `Delete ${what} from ${where}? ${when} is its first occurrence, so removing it and every later one deletes the whole series. Deleting the series cannot be undone; removing just this one can.`
-              : `Delete ${what} from ${where}? You can remove just the occurrence on ${when}, that one and every later one (earlier ones are kept), or the whole series. Only removing just this one can be undone.`,
+              : truncated === undefined
+                ? `Delete ${what} from ${where}? You can remove just the occurrence on ${when}, or the whole series. Only removing just this one can be undone.`
+                : `Delete ${what} from ${where}? You can remove just the occurrence on ${when}, that one and every later one (earlier ones are kept), or the whole series. Only removing just this one can be undone.`,
             {
               choices,
               default: span === "future" && truncated === null ? "all" : span,
@@ -1001,7 +1019,7 @@ const TOOLS: ReadonlyArray<ToolDef<IcsCalendarBackend>> = [
               excludeOccurrence(rawObj.data, occurrenceDate, existing.allDay),
               objectMeta,
             );
-          } else if (gate.value === "future" && truncated !== null) {
+          } else if (gate.value === "future" && typeof truncated === "string") {
             await service.updateEvent(args.calendar, args.uid, truncated, objectMeta);
           } else {
             await service.deleteEvent(args.calendar, args.uid, eventMeta);

@@ -1847,6 +1847,43 @@ describe("calendarTools", () => {
       expect(mockService.updateEvent.mock.calls[0][2]).toContain("UNTIL=20260406T145959Z");
     });
 
+    it("offers only this one or the series when the series cannot be cut (RDATE only)", async () => {
+      mockService.fetchRawCalendarObject.mockResolvedValue({
+        data: [
+          "BEGIN:VCALENDAR",
+          "VERSION:2.0",
+          "BEGIN:VEVENT",
+          "UID:standup",
+          "DTSTAMP:20260101T000000Z",
+          "DTSTART:20260302T150000Z",
+          "DTEND:20260302T153000Z",
+          "RDATE:20260406T150000Z,20260504T150000Z",
+          "SUMMARY:Standup",
+          "END:VEVENT",
+          "END:VCALENDAR",
+        ].join("\r\n"),
+        url: "/cal/standup.ics",
+        etag: '"s1"',
+      });
+      const result = await askFor({ span: "all" });
+      const field = choiceField(result);
+      expect(field.oneOf.map((o: { const: string }) => o.const)).toEqual(["this", "all", "cancel"]);
+      expect(field.default).toBe("all");
+
+      const confirmedAll = await askFor({ span: "all" }, chose("all"));
+      expect(confirmedAll.isError).toBeFalsy();
+      expect(mockService.deleteEvent).toHaveBeenCalled();
+    });
+
+    it("falls back to the whole-series question when span=all names an unreadable occurrence", async () => {
+      const result = await askFor({ span: "all", occurrenceDate: "not a date" });
+      expect(result.resultType).toBe("input_required");
+      expect(
+        result.inputRequests.confirm_delete_event.params.requestedSchema.properties.confirm,
+      ).toBeDefined();
+      expect(mockService.fetchRawCalendarObject).not.toHaveBeenCalled();
+    });
+
     it("still excludes one occurrence for span=this without asking", async () => {
       const result = await askFor({ span: "this" });
       expect(result.resultType).toBeUndefined();
