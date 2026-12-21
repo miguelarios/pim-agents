@@ -35,7 +35,14 @@ import {
   structured,
   toolError,
 } from "@miguelarios/pim-core/mcp";
-import { calendarName, describeEvent, friendlyInstant, quotedTitle } from "../eventLabel.js";
+import {
+  calendarName,
+  deleteNotice,
+  deleteTitle,
+  describeEvent,
+  friendlyInstant,
+  quotedTitle,
+} from "../eventLabel.js";
 import { allDayDate, isDateOnly } from "../localDate.js";
 import type { IcsCalendarBackend } from "../providers/CalendarBackend.js";
 import type { EventFull, EventSummary, UnavailableProvider } from "../providers/types.js";
@@ -935,8 +942,13 @@ const TOOLS: ReadonlyArray<ToolDef<IcsCalendarBackend>> = [
           args.calendar,
           args.uid,
         );
-        const what = describeEvent(existing, getTimezone(), accountEmail(service, args.calendar));
+        const account = accountEmail(service, args.calendar);
+        const what = describeEvent(existing, getTimezone(), account);
         const where = calendarName(args.calendar);
+        // Who else hears about it (#198): the organizer of an invitation, or
+        // the attendees of an event the user organized.
+        const notice = deleteNotice(existing, account);
+        const told = (question: string) => (notice ? `${question} ${notice}` : question);
 
         if (span === "future" && !existing.isRecurring) {
           return calFail(
@@ -999,11 +1011,13 @@ const TOOLS: ReadonlyArray<ToolDef<IcsCalendarBackend>> = [
           const gate = chooseDestructive(
             ctx,
             "confirm_delete_event",
-            truncated === null
-              ? `Delete ${what} from ${where}? ${when} is its first occurrence, so removing it and every later one deletes the whole series. Deleting the series cannot be undone; removing just this one can.`
-              : truncated === undefined
-                ? `Delete ${what} from ${where}? You can remove just the occurrence on ${when}, or the whole series. Only removing just this one can be undone.`
-                : `Delete ${what} from ${where}? You can remove just the occurrence on ${when}, that one and every later one (earlier ones are kept), or the whole series. Only removing just this one can be undone.`,
+            told(
+              truncated === null
+                ? `Delete ${what} from ${where}? ${when} is its first occurrence, so removing it and every later one deletes the whole series. Deleting the series cannot be undone; removing just this one can.`
+                : truncated === undefined
+                  ? `Delete ${what} from ${where}? You can remove just the occurrence on ${when}, or the whole series. Only removing just this one can be undone.`
+                  : `Delete ${what} from ${where}? You can remove just the occurrence on ${when}, that one and every later one (earlier ones are kept), or the whole series. Only removing just this one can be undone.`,
+            ),
             {
               choices,
               default: span === "future" && truncated === null ? "all" : span,
@@ -1042,10 +1056,18 @@ const TOOLS: ReadonlyArray<ToolDef<IcsCalendarBackend>> = [
         const gate = confirmDestructive(
           ctx,
           "confirm_delete_event",
-          existing.isRecurring
-            ? `Delete the whole series ${what} from ${where}? Every occurrence is removed. This cannot be undone.`
-            : `Delete ${what} from ${where}? This cannot be undone.`,
-          { title: existing.isRecurring ? "Delete the series?" : "Delete it?" },
+          told(
+            existing.isRecurring
+              ? `Delete the whole series ${what} from ${where}? Every occurrence is removed. This cannot be undone.`
+              : `Delete ${what} from ${where}? This cannot be undone.`,
+          ),
+          {
+            title: deleteTitle(
+              existing,
+              existing.isRecurring ? "Delete the series?" : "Delete it?",
+              account,
+            ),
+          },
         );
         if (gate.status === "interrupt") return gate.result;
 

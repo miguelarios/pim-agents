@@ -429,9 +429,12 @@ describe("calendarTools", () => {
       );
       expect(message).not.toContain("google.com");
       expect(message).not.toContain("mailbox/");
+      expect(message).toContain(
+        "This is Kathy's invitation: whatever you remove, Kathy is usually told you declined it.",
+      );
       expect(requestedSchema.properties.confirm).toEqual({
         type: "boolean",
-        title: "Delete the series?",
+        title: "Decline and remove the series?",
       });
       expect(mockService.deleteEvent).not.toHaveBeenCalled();
     });
@@ -1780,6 +1783,24 @@ describe("calendarTools", () => {
       ]);
       expect(mockService.updateEvent).not.toHaveBeenCalled();
       expect(mockService.deleteEvent).not.toHaveBeenCalled();
+    });
+
+    it("says that removing occurrences of someone else's invitation declines them (#198)", async () => {
+      mockService.getEventWithMeta.mockResolvedValue({
+        event: {
+          uid: "standup",
+          title: "Standup",
+          isRecurring: true,
+          allDay: false,
+          organizer: { name: "Kathy", email: "kathy@example.com" },
+          attendees: [],
+        },
+        meta: { url: "/cal/standup.ics", etag: '"s1"' },
+      });
+      const result = await askFor({ span: "all" });
+      expect(result.inputRequests.confirm_delete_event.params.message).toMatch(
+        /Only removing just this one can be undone\. This is Kathy's invitation: whatever you remove, Kathy is usually told you declined it\.$/,
+      );
     });
 
     it("asks the same question for span=all when an occurrence is named (#198)", async () => {

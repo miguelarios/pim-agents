@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { calendarName, describeEvent, friendlyRecurrence } from "../eventLabel.js";
+import {
+  calendarName,
+  deleteNotice,
+  deleteTitle,
+  describeEvent,
+  friendlyRecurrence,
+} from "../eventLabel.js";
 import type { EventFull } from "../providers/types.js";
 
 const event = (over: Partial<EventFull>): EventFull =>
@@ -98,4 +104,55 @@ describe("friendlyRecurrence", () => {
 it("calendarName drops the provider prefix", () => {
   expect(calendarName("mailbox/Calendar")).toBe("Calendar");
   expect(calendarName("Work")).toBe("Work");
+});
+
+describe("deleteNotice and deleteTitle (#198)", () => {
+  const ME = "miguel@example.com";
+  const kathy = { name: "Kathy", email: "kathy@example.com" };
+  const attendee = (email: string) => ({
+    name: null,
+    email,
+    status: null,
+    role: null,
+    type: "INDIVIDUAL",
+  });
+
+  it("says that removing someone else's invitation declines it", () => {
+    const invite = event({ organizer: kathy, attendees: [attendee(ME)] });
+    expect(deleteNotice(invite, ME)).toBe(
+      "This is Kathy's invitation: whatever you remove, Kathy is usually told you declined it.",
+    );
+    expect(deleteTitle(invite, "Delete it?", ME)).toBe("Decline and remove it?");
+    expect(deleteTitle(invite, "Delete the series?", ME)).toBe("Decline and remove the series?");
+  });
+
+  it("names the organizer by address when it has no name, matching case-insensitively", () => {
+    const invite = event({ organizer: { name: null, email: "kathy@example.com" } });
+    expect(deleteNotice(invite, ME)).toContain("This is kathy@example.com's invitation");
+    expect(
+      deleteNotice(event({ organizer: { name: "Me", email: "MIGUEL@example.com" } }), ME),
+    ).toBe("");
+  });
+
+  it("says attendees of the user's own event are sent a cancellation", () => {
+    const mine = { name: "Miguel", email: ME };
+    expect(
+      deleteNotice(event({ organizer: mine, attendees: [attendee(ME), attendee("a@x.test")] }), ME),
+    ).toBe("You organized it, so the other attendee is usually sent a cancellation.");
+    expect(
+      deleteNotice(
+        event({ organizer: mine, attendees: [attendee("a@x.test"), attendee("b@x.test")] }),
+        ME,
+      ),
+    ).toBe("You organized it, so its 2 other attendees are usually sent a cancellation.");
+    expect(deleteTitle(event({ organizer: mine }), "Delete it?", ME)).toBe("Delete it?");
+  });
+
+  it("says nothing for a private event", () => {
+    expect(deleteNotice(event({ attendees: [] }), ME)).toBe("");
+    expect(
+      deleteNotice(event({ organizer: { name: "Miguel", email: ME }, attendees: [] }), ME),
+    ).toBe("");
+    expect(deleteTitle(event({}), "Delete it?", ME)).toBe("Delete it?");
+  });
 });

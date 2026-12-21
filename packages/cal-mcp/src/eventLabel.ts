@@ -140,11 +140,54 @@ export function describeEvent(event: EventFull, timezone: string, accountEmail?:
   if (event.isRecurring) details.push(friendlyRecurrence(event.recurrenceRule));
   const when = friendlyWhen(event, timezone);
   if (when) details.push(when);
-  const organizer = event.organizer;
-  if (organizer && organizer.email.toLowerCase() !== accountEmail?.toLowerCase()) {
+  if (organizedByOther(event, accountEmail)) {
+    const organizer = event.organizer as { name: string | null; email: string };
     details.push(`organized by ${promptText(organizer.name || organizer.email)}`);
   }
   return details.length > 0 ? `${quotedTitle(event)} (${details.join(", ")})` : quotedTitle(event);
+}
+
+/**
+ * Whether the event is someone else's invitation: it has an organizer who is
+ * not `accountEmail`. An unknown account counts as someone else, the same
+ * reading `describeEvent` uses to name the organizer.
+ */
+function organizedByOther(event: EventFull, accountEmail?: string): boolean {
+  const organizer = event.organizer;
+  return !!organizer && organizer.email.toLowerCase() !== accountEmail?.toLowerCase();
+}
+
+/**
+ * Who else hears about a delete, as a sentence to add to the question; ""
+ * when nobody does (#198).
+ *
+ * Under CalDAV scheduling (RFC 6638 §3.2.2.4, §8.1), removing your copy of
+ * someone else's invitation makes the server send the organizer a reply with
+ * you as DECLINED, and removing an event you organized sends each attendee a
+ * CANCEL (§3.2.1.3). Servers that schedule on the client's behalf do this
+ * without being asked, so the delete is also a message to other people. Not
+ * every server implements it, hence "usually".
+ */
+export function deleteNotice(event: EventFull, accountEmail?: string): string {
+  if (organizedByOther(event, accountEmail)) {
+    const organizer = event.organizer as { name: string | null; email: string };
+    const name = promptText(organizer.name || organizer.email);
+    return `This is ${name}'s invitation: whatever you remove, ${name} is usually told you declined it.`;
+  }
+  if (!event.organizer || !accountEmail) return "";
+  const self = accountEmail.toLowerCase();
+  const others = (event.attendees ?? []).filter((a) => a.email.toLowerCase() !== self).length;
+  if (others === 0) return "";
+  return `You organized it, so ${others === 1 ? "the other attendee is" : `its ${others} other attendees are`} usually sent a cancellation.`;
+}
+
+/**
+ * The yes/no label for deleting `event`: "Decline and remove it?" for someone
+ * else's invitation, `own` otherwise.
+ */
+export function deleteTitle(event: EventFull, own: string, accountEmail?: string): string {
+  if (!organizedByOther(event, accountEmail)) return own;
+  return own === "Delete the series?" ? "Decline and remove the series?" : "Decline and remove it?";
 }
 
 /** "Calendar" for "mailbox/Calendar": the part a person named. */
