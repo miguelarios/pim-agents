@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.1.0 (2026-12-21)
+
+- **Deleting a recurring event lets the user choose how much goes** (#198, #204). With an `occurrenceDate`, `delete_event` with span `all` or `future` now asks *Delete which?* with these answers: *Just this one (date)*, *This and all later ones*, *The entire series* and *Cancel*. The span the agent passed is pre-selected. *This and all later ones* is left out when it would be the whole series, or when the series repeats only by RDATE. Span `this` still excludes one occurrence without asking. Span `all` without an occurrence still asks yes/no about the whole series. Requires `@miguelarios/pim-core` 2.3.0.
+
 ## 4.0.5 (2026-12-21)
 
 - **`delete_event` names the event, not its UID** (#198, #202). For example: *Delete the whole series "Team sync" (repeats weekly, 10:00 AM–10:30 AM, first on Mon, Mar 2, 2026, organized by Kathy) from Calendar?* The organizer is named only when it is someone else. A missing event now fails before the user is asked. The span=future prompts and `update_event`'s split warning also use the title and a readable time instead of an ISO timestamp.

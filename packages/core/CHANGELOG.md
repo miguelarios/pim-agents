@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.0 (2026-12-21)
+
+- **New `chooseDestructive(ctx, key, message, { choices, default, title })`** (#198, #204). It is a confirmation where the user picks one of several ways to go ahead instead of answering yes or no. The question is a titled single-select with **Cancel** added at the end and the caller's `default` pre-selected. Cancel, decline, and any answer that wasn't offered all return `CONFIRMATION_DECLINED`. With `PIM_MCP_CONFIRM=off`, the default is taken.
+
 ## 2.2.0 (2026-12-21)
 
 - **Confirmation questions read as plain questions** (#198, #199, #202). `confirmDestructive(ctx, key, message, { title })` labels the answer field with the action ("Send it?", "Delete the series?"; "Proceed?" by default) and drops the field description "Set to true to proceed with this irreversible operation.", which clients printed verbatim. The answer is still a boolean `confirm`.
