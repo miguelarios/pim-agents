@@ -140,11 +140,80 @@ export function describeEvent(event: EventFull, timezone: string, accountEmail?:
   if (event.isRecurring) details.push(friendlyRecurrence(event.recurrenceRule));
   const when = friendlyWhen(event, timezone);
   if (when) details.push(when);
-  const organizer = event.organizer;
-  if (organizer && organizer.email.toLowerCase() !== accountEmail?.toLowerCase()) {
+  if (organizedByOther(event, accountEmail)) {
+    const organizer = event.organizer as { name: string | null; email: string };
     details.push(`organized by ${promptText(organizer.name || organizer.email)}`);
   }
   return details.length > 0 ? `${quotedTitle(event)} (${details.join(", ")})` : quotedTitle(event);
+}
+
+/**
+ * Whether the event is someone other than `accountEmail` organizing: the
+ * reading `describeEvent` uses to name the organizer. An unknown account
+ * counts as someone else, which only adds a name to the description.
+ */
+function organizedByOther(event: EventFull, accountEmail?: string): boolean {
+  const organizer = event.organizer;
+  return !!organizer && organizer.email.toLowerCase() !== accountEmail?.toLowerCase();
+}
+
+/**
+ * The account as an address, or undefined when it isn't one. CalDAV accounts
+ * are configured by login, which is an address on most providers and a bare
+ * user name on some (Nextcloud): comparing a user name with an ORGANIZER
+ * address would make every event the user organized look like someone
+ * else's, so a statement about who is notified is only made from an address.
+ */
+function accountAddress(accountEmail?: string): string | undefined {
+  return accountEmail?.includes("@") ? accountEmail.toLowerCase() : undefined;
+}
+
+/**
+ * Whether `event` is an invitation the account was sent by someone else: it
+ * has another organizer and lists the account as an ATTENDEE. Only then does
+ * removing it make the server send the organizer a decline (RFC 6638
+ * §3.2.2.4); an imported copy that does not list the user sends nothing.
+ */
+export function isInvitation(event: EventFull, accountEmail?: string): boolean {
+  const self = accountAddress(accountEmail);
+  if (!self || !event.organizer || event.organizer.email.toLowerCase() === self) return false;
+  return (event.attendees ?? []).some((a) => a.email.toLowerCase() === self);
+}
+
+/**
+ * Who else hears about a delete, as a sentence to add to the question; ""
+ * when nobody does, or when that can't be told (#198).
+ *
+ * Under CalDAV scheduling (RFC 6638 §3.2.2.4, §8.1), removing your copy of
+ * someone else's invitation makes the server send the organizer a reply with
+ * you as DECLINED, and removing an event you organized sends each attendee a
+ * CANCEL (§3.2.1.3). Servers that schedule on the client's behalf do this
+ * without being asked, so the delete is also a message to other people. Not
+ * every server implements it, hence "usually".
+ */
+export function deleteNotice(event: EventFull, accountEmail?: string): string {
+  const organizer = event.organizer;
+  const self = accountAddress(accountEmail);
+  if (!organizer || !self) return "";
+  if (isInvitation(event, accountEmail)) {
+    const name = promptText(organizer.name || organizer.email);
+    return `This is ${name}'s invitation: whatever you remove, ${name} is usually told you declined it, and restoring it later does not take that back.`;
+  }
+  if (organizer.email.toLowerCase() !== self) return "";
+  const others = (event.attendees ?? []).filter(
+    (a) => a.email && a.email.toLowerCase() !== self,
+  ).length;
+  if (others === 0) return "";
+  return `You organized it, so ${others === 1 ? "the other attendee is" : `its ${others} other attendees are`} usually sent a cancellation.`;
+}
+
+/**
+ * The yes/no label for deleting `event`: "Decline and remove it?" for an
+ * invitation (see {@link isInvitation}), `own` otherwise.
+ */
+export function deleteTitle(event: EventFull, own: string, accountEmail?: string): string {
+  if (!isInvitation(event, accountEmail)) return own;
+  return own === "Delete the series?" ? "Decline and remove the series?" : "Decline and remove it?";
 }
 
 /** "Calendar" for "mailbox/Calendar": the part a person named. */
