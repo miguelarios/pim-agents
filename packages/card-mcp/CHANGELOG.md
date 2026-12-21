@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.3 (2026-12-21)
+
+- **Delete confirmations read as plain questions** (#198, #202). `delete_contact` names the contact without its UID, and every answer is labelled with its action ("Delete it?", "Delete the group?") instead of "Set to true to proceed with this irreversible operation.". Comes from `@miguelarios/pim-core` 2.2.0, now required.
+
 ## 1.1.2 (2026-12-10)
 
 - **Tool output is compact JSON** (#184). The text block of every result drops its indentation, about a third fewer bytes in a large result. The data and `structuredContent` are unchanged. Comes from `@miguelarios/pim-core` 2.1.1.
