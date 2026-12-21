@@ -29,6 +29,7 @@ import {
   type CallToolResult,
   type ToolDef,
   type ToolResult,
+  chooseDestructive,
   confirmDestructive,
   fail,
   structured,
@@ -893,7 +894,7 @@ const TOOLS: ReadonlyArray<ToolDef<IcsCalendarBackend>> = [
     name: "delete_event",
     title: "Delete Event",
     description:
-      "Delete a calendar event by UID. Asks the user to confirm first, unless it is excluding a single occurrence of a recurring event (span 'this'), which is recoverable. span 'future' ends a recurring series just before the given occurrence, keeping earlier occurrences and their history.",
+      "Delete a calendar event by UID. Asks the user to confirm first, unless it is excluding a single occurrence of a recurring event (span 'this'), which is recoverable. span 'future' ends a recurring series just before the given occurrence, keeping earlier occurrences and their history. For a recurring event, pass the occurrenceDate the user means: with span 'all' or 'future', the user is then asked to choose between just that occurrence, it and all later ones, or the entire series, starting from the span you passed. Without occurrenceDate, span 'all' can only ask about the whole series.",
     annotations: {
       readOnlyHint: false,
       destructiveHint: true,
@@ -908,7 +909,7 @@ const TOOLS: ReadonlyArray<ToolDef<IcsCalendarBackend>> = [
         occurrenceDate: {
           type: "string",
           description:
-            "ISO 8601 date of the specific occurrence to delete. Required when span is 'this' or 'future' on a recurring event. Get this value from list_events results.",
+            "ISO 8601 date of the specific occurrence to delete. Required when span is 'this' or 'future' on a recurring event, and lets the user pick the span when it is 'all'. Get this value from list_events results.",
         },
         span: {
           type: "string",
@@ -927,133 +928,123 @@ const TOOLS: ReadonlyArray<ToolDef<IcsCalendarBackend>> = [
     ) => {
       const span = args.span ?? "all";
 
-      // Cutting a series short keeps what already happened, but the removed
-      // occurrences — and any overrides among them — are gone for good, so it
-      // is gated like a full delete. The series is resolved before the gate
-      // so the prompt can say what it is about to do (#41).
-      if (span === "future") {
-        return run(async () => {
-          const { event: existing, meta: eventMeta } = await service.getEventWithMeta(
-            args.calendar,
-            args.uid,
-          );
-          if (!existing.isRecurring) {
-            return calFail(
-              ErrorCode.VALIDATION_FAILED,
-              `Event "${args.uid}" is not recurring — use span 'all' to delete it`,
-            );
-          }
-          if (!args.occurrenceDate) {
-            return calFail(
-              ErrorCode.VALIDATION_FAILED,
-              "occurrenceDate is required when span is 'future' on a recurring event",
-            );
-          }
-          const occurrenceDate = seriesOccurrence(args.occurrenceDate, existing.allDay);
-          const invalidDate = checkOccurrenceDate(occurrenceDate);
-          if (invalidDate) return invalidDate;
-          const rawObj = await service.fetchRawCalendarObject(args.calendar, args.uid);
-          const truncated = truncateRecurrenceIcs(rawObj.data, occurrenceDate, existing.allDay);
-
-          // Nothing would remain: the cut is at or before the first occurrence,
-          // so this is a whole-series delete and is treated as one.
-          if (truncated === null) {
-            const gate = confirmDestructive(
-              ctx,
-              "confirm_delete_event",
-              `Delete the whole series ${describeEvent(existing, getTimezone(), accountEmail(service, args.calendar))} from ${calendarName(args.calendar)}? ${friendlyInstant(occurrenceDate, getTimezone())} is its first occurrence, so ending the series there removes it entirely. This cannot be undone.`,
-              { title: "Delete the series?" },
-            );
-            if (gate.status === "interrupt") return gate.result;
-            await service.deleteEvent(args.calendar, args.uid, eventMeta);
-            return ok({ deleted: true, uid: args.uid });
-          }
-
-          const gate = confirmDestructive(
-            ctx,
-            "confirm_delete_event",
-            `Delete ${describeEvent(existing, getTimezone(), accountEmail(service, args.calendar))} from ${friendlyInstant(occurrenceDate, getTimezone())} onward, in ${calendarName(args.calendar)}? Earlier occurrences are kept. This cannot be undone.`,
-            { title: "Delete them?" },
-          );
-          if (gate.status === "interrupt") return gate.result;
-
-          await service.updateEvent(args.calendar, args.uid, truncated, {
-            url: rawObj.url,
-            etag: rawObj.etag,
-          });
-          return ok({ deleted: true, uid: args.uid });
-        });
-      }
-
-      // Excluding one occurrence of a recurring event is recoverable — the
-      // occurrence can be re-added. EVERY other path removes the calendar
-      // object outright, including `span: "this"` on a NON-recurring event,
-      // which is the same irreversible delete as `span: "all"`. So recurrence
-      // has to be resolved before deciding whether to gate; keying the gate off
-      // `span` alone would let an agent delete a one-off event unconfirmed
-      // simply by passing the narrower-sounding span.
-      if (span === "this") {
-        return run(async () => {
-          const { event: existing, meta: eventMeta } = await service.getEventWithMeta(
-            args.calendar,
-            args.uid,
-          );
-
-          if (existing.isRecurring) {
-            if (!args.occurrenceDate) {
-              return calFail(
-                ErrorCode.VALIDATION_FAILED,
-                "occurrenceDate is required when span is 'this' on a recurring event",
-              );
-            }
-            const occurrenceDate = seriesOccurrence(args.occurrenceDate, existing.allDay);
-            const invalidDate = checkOccurrenceDate(occurrenceDate);
-            if (invalidDate) return invalidDate;
-            const rawObj = await service.fetchRawCalendarObject(args.calendar, args.uid);
-
-            let updatedIcs = addExdateToIcs(rawObj.data, occurrenceDate, existing.allDay);
-
-            // Remove any existing exception VEVENT/VTODO for this occurrence,
-            // matching by resolved instant (handles both UTC and TZID-form
-            // RECURRENCE-ID) rather than a literal-text regex.
-            updatedIcs = removeExceptionFromIcs(updatedIcs, occurrenceDate, existing.allDay);
-
-            await service.updateEvent(args.calendar, args.uid, updatedIcs, {
-              url: rawObj.url,
-              etag: rawObj.etag,
-            });
-            return ok({ deleted: true, uid: args.uid });
-          }
-
-          // Non-recurring: there is no occurrence to exclude, so this deletes
-          // the whole event. Gate it exactly like `span: "all"`.
-          const gate = confirmDestructive(
-            ctx,
-            "confirm_delete_event",
-            `Delete ${describeEvent(existing, getTimezone(), accountEmail(service, args.calendar))} from ${calendarName(args.calendar)}? This cannot be undone.`,
-            { title: "Delete it?" },
-          );
-          if (gate.status === "interrupt") return gate.result;
-
-          await service.deleteEvent(args.calendar, args.uid, eventMeta);
-          return ok({ deleted: true, uid: args.uid });
-        });
-      }
-
-      // span="all" — removes the calendar object, series and all. Read first
-      // so the question names the event, not its UID (#198).
       return run(async () => {
+        // Read first, whatever the span: the question names the event, not its
+        // UID (#198), and whether it recurs decides which question is asked.
         const { event: existing, meta: eventMeta } = await service.getEventWithMeta(
           args.calendar,
           args.uid,
         );
         const what = describeEvent(existing, getTimezone(), accountEmail(service, args.calendar));
+        const where = calendarName(args.calendar);
+
+        if (span === "future" && !existing.isRecurring) {
+          return calFail(
+            ErrorCode.VALIDATION_FAILED,
+            `Event "${args.uid}" is not recurring — use span 'all' to delete it`,
+          );
+        }
+
+        const occurrenceDate =
+          existing.isRecurring && args.occurrenceDate
+            ? seriesOccurrence(args.occurrenceDate, existing.allDay)
+            : undefined;
+        const invalidDate = occurrenceDate ? checkOccurrenceDate(occurrenceDate) : undefined;
+
+        // span 'all' never needed the occurrence, so one that can't be read
+        // only costs the choice: the whole-series question below still runs.
+        if (occurrenceDate && !(span === "all" && invalidDate)) {
+          if (invalidDate) return invalidDate;
+          const rawObj = await service.fetchRawCalendarObject(args.calendar, args.uid);
+          const objectMeta = { url: rawObj.url, etag: rawObj.etag };
+
+          // Excluding one occurrence is recoverable — it can be re-added — so
+          // an explicit span 'this' is not asked about.
+          if (span === "this") {
+            await service.updateEvent(
+              args.calendar,
+              args.uid,
+              excludeOccurrence(rawObj.data, occurrenceDate, existing.allDay),
+              objectMeta,
+            );
+            return ok({ deleted: true, uid: args.uid });
+          }
+
+          // 'all' and 'future' remove occurrences for good, and the agent may
+          // have picked either for a request the user meant more narrowly, so
+          // the user chooses the span (#198), starting from the requested one.
+          // `null`: nothing would remain, because the cut is at or before the
+          // first occurrence. "This and later ones" would then be the whole
+          // series, so it is not offered as something different.
+          // `undefined`: the series can't be cut at all — it repeats by RDATE
+          // only, or the object holds overrides without a master. Then only
+          // "just this one" and "the entire series" are offered; a 'future'
+          // request fails as it always has.
+          let truncated: string | null | undefined;
+          try {
+            truncated = truncateRecurrenceIcs(rawObj.data, occurrenceDate, existing.allDay);
+          } catch (err) {
+            if (span === "future" || !(err instanceof IcsParseError)) throw err;
+            truncated = undefined;
+          }
+          const when = friendlyInstant(occurrenceDate, getTimezone());
+          const choices: Array<{ value: Span; title: string }> = [
+            { value: "this", title: `Just this one (${when})` },
+          ];
+          if (typeof truncated === "string") {
+            choices.push({ value: "future", title: "This and all later ones" });
+          }
+          choices.push({ value: "all", title: "The entire series" });
+
+          const gate = chooseDestructive(
+            ctx,
+            "confirm_delete_event",
+            truncated === null
+              ? `Delete ${what} from ${where}? ${when} is its first occurrence, so removing it and every later one deletes the whole series. Deleting the series cannot be undone; removing just this one can.`
+              : truncated === undefined
+                ? `Delete ${what} from ${where}? You can remove just the occurrence on ${when}, or the whole series. Only removing just this one can be undone.`
+                : `Delete ${what} from ${where}? You can remove just the occurrence on ${when}, that one and every later one (earlier ones are kept), or the whole series. Only removing just this one can be undone.`,
+            {
+              choices,
+              default: span === "future" && truncated === null ? "all" : span,
+              title: "Delete which?",
+            },
+          );
+          if (gate.status === "interrupt") return gate.result;
+
+          if (gate.value === "this") {
+            await service.updateEvent(
+              args.calendar,
+              args.uid,
+              excludeOccurrence(rawObj.data, occurrenceDate, existing.allDay),
+              objectMeta,
+            );
+          } else if (gate.value === "future" && typeof truncated === "string") {
+            await service.updateEvent(args.calendar, args.uid, truncated, objectMeta);
+          } else {
+            await service.deleteEvent(args.calendar, args.uid, eventMeta);
+          }
+          return ok({ deleted: true, uid: args.uid });
+        }
+
+        if (existing.isRecurring && span !== "all") {
+          return calFail(
+            ErrorCode.VALIDATION_FAILED,
+            `occurrenceDate is required when span is '${span}' on a recurring event`,
+          );
+        }
+
+        // What is left removes the calendar object outright: the whole series
+        // (no occurrence named), or a one-off event — including `span: "this"`
+        // on a non-recurring event, which is the same irreversible delete.
+        // Keying the gate off `span` alone would let an agent delete a one-off
+        // event unconfirmed simply by passing the narrower-sounding span.
         const gate = confirmDestructive(
           ctx,
           "confirm_delete_event",
           existing.isRecurring
-            ? `Delete the whole series ${what} from ${calendarName(args.calendar)}? Every occurrence is removed. This cannot be undone.`
-            : `Delete ${what} from ${calendarName(args.calendar)}? This cannot be undone.`,
+            ? `Delete the whole series ${what} from ${where}? Every occurrence is removed. This cannot be undone.`
+            : `Delete ${what} from ${where}? This cannot be undone.`,
           { title: existing.isRecurring ? "Delete the series?" : "Delete it?" },
         );
         if (gate.status === "interrupt") return gate.result;
@@ -1382,6 +1373,19 @@ const TOOLS: ReadonlyArray<ToolDef<IcsCalendarBackend>> = [
 
 /** Every tool, with its time arguments read in TZ (see `zonedArgs`). */
 export const CALENDAR_TOOLS: ReadonlyArray<ToolDef<IcsCalendarBackend>> = TOOLS.map(withZonedArgs);
+
+/**
+ * The series with one occurrence excluded: an EXDATE for it, and any override
+ * of it removed — matched by resolved instant (handles both UTC and TZID-form
+ * RECURRENCE-ID) rather than a literal-text regex.
+ */
+function excludeOccurrence(ics: string, occurrenceDate: string, allDay: boolean): string {
+  return removeExceptionFromIcs(
+    addExdateToIcs(ics, occurrenceDate, allDay),
+    occurrenceDate,
+    allDay,
+  );
+}
 
 /**
  * The account's own address on this calendar's provider, or undefined when it

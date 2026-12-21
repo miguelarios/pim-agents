@@ -29,7 +29,7 @@ Monorepo with 4 packages:
 - Transport is chosen at startup by `PIM_MCP_TRANSPORT`: stdio (default) or Streamable HTTP. `createServer` in each `main.ts` is a factory that the HTTP transport calls once per request (2026-07-28) or once per session (2025-era), so it only builds an `McpServer` around services created once in `startServer`. It must not open connections or install process handlers
 - Tools are declared as `ToolDef[]` arrays and registered via `registerTools` from `@miguelarios/pim-core/mcp` — that subpath is the shared MCP facade (schemas, result helpers, error mapping, confirmation gate)
 - Input schemas are hand-written JSON Schema wrapped with `fromJsonSchema`; output schemas are valibot, converted with `@valibot/to-json-schema`
-- Irreversible operations gate on `confirmDestructive`, which uses the spec's multi round-trip request pattern (`PIM_MCP_CONFIRM=off` bypasses it)
+- Irreversible operations gate on `confirmDestructive` (yes/no) or `chooseDestructive` (pick one of several ways to proceed, plus Cancel), which use the spec's multi round-trip request pattern (`PIM_MCP_CONFIRM=off` bypasses them; `chooseDestructive` then takes its default)
 - CLI access via MCPorter (no separate CLI wrappers needed)
 - Per-server credentials via env vars
 - Shared core library for config, errors, vCard parsing

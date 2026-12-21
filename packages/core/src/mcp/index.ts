@@ -234,6 +234,31 @@ export function promptText(text: string, max = 120): string {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
+/**
+ * The failure to return instead of asking, when the client has said it cannot
+ * be asked; `undefined` when asking is right.
+ */
+function elicitationUnsupported(ctx: ServerContext): CallToolResult | undefined {
+  const capabilities = clientCapabilities(ctx);
+  if (capabilities !== undefined && asObject(capabilities.elicitation) === undefined) {
+    // Asking would return an `input_required` the client can never answer, so
+    // the operation would simply be unusable. Fail with a way out instead.
+    //
+    // Note the deliberate asymmetry with `clientCapabilities`, which treats a
+    // malformed capabilities map as silence and asks: there, nothing legible
+    // was said at all. Here a legible map simply does not carry elicitation,
+    // which is a statement. Making the two symmetric would send the second
+    // case back to asking a client that cannot answer — the hang in #22.
+    return fail(
+      "CONFIRMATION_UNSUPPORTED",
+      "This operation is irreversible and requires confirmation, but the client did not " +
+        'declare the "elicitation" capability, so it cannot be asked. Set PIM_MCP_CONFIRM=off ' +
+        "to run irreversible operations without confirmation.",
+    );
+  }
+  return undefined;
+}
+
 /** How a {@link confirmDestructive} question is labelled. */
 export interface ConfirmOptions {
   /**
@@ -295,26 +320,8 @@ export function confirmDestructive(
     };
   }
 
-  const capabilities = clientCapabilities(ctx);
-  if (capabilities !== undefined && asObject(capabilities.elicitation) === undefined) {
-    // Asking would return an `input_required` the client can never answer, so
-    // the operation would simply be unusable. Fail with a way out instead.
-    //
-    // Note the deliberate asymmetry with `clientCapabilities`, which treats a
-    // malformed capabilities map as silence and asks: there, nothing legible
-    // was said at all. Here a legible map simply does not carry elicitation,
-    // which is a statement. Making the two symmetric would send the second
-    // case back to asking a client that cannot answer — the hang in #22.
-    return {
-      status: "interrupt",
-      result: fail(
-        "CONFIRMATION_UNSUPPORTED",
-        "This operation is irreversible and requires confirmation, but the client did not " +
-          'declare the "elicitation" capability, so it cannot be asked. Set PIM_MCP_CONFIRM=off ' +
-          "to run irreversible operations without confirmation.",
-      ),
-    };
-  }
+  const unsupported = elicitationUnsupported(ctx);
+  if (unsupported) return { status: "interrupt", result: unsupported };
 
   return {
     status: "interrupt",
@@ -328,6 +335,123 @@ export function confirmDestructive(
               confirm: { type: "boolean", title: options.title ?? "Proceed?" },
             },
             required: ["confirm"],
+          },
+        }),
+      },
+    }),
+  };
+}
+
+/** One answer a {@link chooseDestructive} question offers. */
+export interface Choice<Value extends string = string> {
+  /** What the handler receives when the user picks this answer. */
+  value: Value;
+  /** What the user sees: "Just this one", "Entire series". */
+  title: string;
+}
+
+/** How a {@link chooseDestructive} question is laid out. */
+export interface ChooseOptions<Value extends string> {
+  /** The answers, in the order the user should see them. A "Cancel" answer is appended. */
+  choices: ReadonlyArray<Choice<Value>>;
+  /**
+   * The answer pre-selected for the user — usually what the caller asked for.
+   * Also what `PIM_MCP_CONFIRM=off` proceeds with, since there is no one to ask.
+   * Must be one of `choices`.
+   */
+  default: Value;
+  /** The answer field's label, phrased as the question it answers. Defaults to "Which one?". */
+  title?: string;
+}
+
+/** The outcome of a {@link chooseDestructive} gate. */
+export type ChooseOutcome<Value extends string> =
+  | { status: "chosen"; value: Value }
+  /** Return `result` from the handler unchanged. */
+  | { status: "interrupt"; result: ToolResult };
+
+/**
+ * The value of the "Cancel" answer every {@link chooseDestructive} question
+ * ends with. Reserved: a caller's own choice may not use it.
+ */
+export const CANCEL_CHOICE = "cancel";
+
+/**
+ * Like {@link confirmDestructive}, but the user picks one of several ways to
+ * proceed instead of answering yes or no: "Just this one / This and future /
+ * Entire series / Cancel" (#198). Use it when the caller's request is one of
+ * several readings the user may not have meant, and each reading is a
+ * different irreversible change.
+ *
+ * The question is a titled single-select (`oneOf` of `const`/`title` pairs),
+ * which clients render as a list or a row of buttons. A "Cancel" answer is
+ * always offered, because a button row may have no other way out. Cancel,
+ * decline, dismissal and any value that is not one of `choices` all end the
+ * call with `CONFIRMATION_DECLINED` — an unrecognised answer is never read as
+ * permission for something.
+ *
+ * Capability handling, the retry key and `PIM_MCP_CONFIRM=off` work exactly
+ * as for {@link confirmDestructive}; with confirmation off, `options.default`
+ * is chosen.
+ */
+export function chooseDestructive<Value extends string>(
+  ctx: ServerContext,
+  key: string,
+  message: string,
+  options: ChooseOptions<Value>,
+): ChooseOutcome<Value> {
+  const values = options.choices.map((choice) => choice.value as string);
+  if (values.includes(CANCEL_CHOICE) || new Set(values).size !== values.length) {
+    throw new Error(
+      `chooseDestructive: choices must be distinct and must not use "${CANCEL_CHOICE}"`,
+    );
+  }
+  if (!values.includes(options.default)) {
+    throw new Error("chooseDestructive: default must be one of the choices");
+  }
+
+  if (process.env.PIM_MCP_CONFIRM === "off") return { status: "chosen", value: options.default };
+
+  const view = inputResponse(ctx.mcpReq.inputResponses, key);
+
+  if (view.kind === "elicit") {
+    const picked = view.action === "accept" ? view.content?.choice : undefined;
+    const match = options.choices.find((choice) => choice.value === picked);
+    if (match) return { status: "chosen", value: match.value };
+    // Cancelled, declined, or an answer we did not offer. Do NOT re-ask, for
+    // the same reason as confirmDestructive: it would loop.
+    return {
+      status: "interrupt",
+      result: fail("CONFIRMATION_DECLINED", "Cancelled: the user did not choose to proceed."),
+    };
+  }
+
+  const unsupported = elicitationUnsupported(ctx);
+  if (unsupported) return { status: "interrupt", result: unsupported };
+
+  return {
+    status: "interrupt",
+    result: inputRequired({
+      inputRequests: {
+        [key]: inputRequired.elicit({
+          message,
+          requestedSchema: {
+            type: "object",
+            properties: {
+              choice: {
+                type: "string",
+                title: options.title ?? "Which one?",
+                oneOf: [
+                  ...options.choices.map((choice) => ({
+                    const: choice.value,
+                    title: choice.title,
+                  })),
+                  { const: CANCEL_CHOICE, title: "Cancel" },
+                ],
+                default: options.default,
+              },
+            },
+            required: ["choice"],
           },
         }),
       },
