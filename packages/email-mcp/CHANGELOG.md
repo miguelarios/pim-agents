@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.1 (2026-12-21)
+
+- **`send_draft` names the draft by what's in it** (#199, #202). It used to ask *Send draft 1794?*. Now it asks, for example, *Send "Re: Quarterly report" to alice@example.com, cc bob@example.com, with 1 attachment (report.pdf, 4.6 MB)?* It lists every file that will be sent, except images the body itself displays. A missing draft, or one with no recipients, now fails before the user is asked.
+- **Every confirmation's answer is labelled with its action**: "Send it?", "Forward it?", "Delete them?", "Move them?". Comes from `@miguelarios/pim-core` 2.2.0, now required.
+
 ## 2.2.0 (2026-12-10)
 
 - **Bulk actions by search query, with a dry run** (#183, #191). `move_email` and `mark_email` take a `query` (the same filters as `search_emails`) instead of `uids`, and act on every match rather than a page. `dryRun: true` returns the match count, the ten newest matches and whether the real call would ask, and changes nothing. A query that matches more than `EMAIL_BULK_CONFIRM_ABOVE` messages (default 50; `0` asks for any match) asks the user first, naming the count, and a move to Trash by query always asks. A query with no effective filter is refused rather than read as the whole folder. Explicit `uids` behave as before.

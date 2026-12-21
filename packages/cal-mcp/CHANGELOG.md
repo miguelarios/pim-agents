@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.0.5 (2026-12-21)
+
+- **`delete_event` names the event, not its UID** (#198, #202). For example: *Delete the whole series "Team sync" (repeats weekly, 10:00 AM–10:30 AM, first on Mon, Mar 2, 2026, organized by Kathy) from Calendar?* The organizer is named only when it is someone else. A missing event now fails before the user is asked. The span=future prompts and `update_event`'s split warning also use the title and a readable time instead of an ISO timestamp.
+- **Every confirmation's answer is labelled with its action**: "Delete it?", "Delete the series?", "Share it?". Comes from `@miguelarios/pim-core` 2.2.0, now required.
+
 ## 4.0.4 (2026-12-17)
 
 - **Events on a DST change night are no longer an hour off** (#193). An event created or moved to start in the hours before clocks change (Saturday 8 PM to 2 AM in Chicago, twice a year) was saved an hour late in March and an hour early in November. Comes from `@miguelarios/pim-core` 2.1.3.

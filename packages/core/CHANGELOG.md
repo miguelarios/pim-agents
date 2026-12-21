@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.0 (2026-12-21)
+
+- **Confirmation questions read as plain questions** (#198, #199, #202). `confirmDestructive(ctx, key, message, { title })` labels the answer field with the action ("Send it?", "Delete the series?"; "Proceed?" by default) and drops the field description "Set to true to proceed with this irreversible operation.", which clients printed verbatim. The answer is still a boolean `confirm`.
+- **New `promptText(text, max?)`**: puts data from a message, event or contact inside a confirmation safely. It keeps the text on one line, replaces double quotes and caps the length, so a crafted subject or title can't break the question and push what follows out of view.
+
 ## 2.1.3 (2026-12-17)
 
 - **Events in the hours before a DST change are written at the right local time** (#193, #200). Converting a UTC time into a zone looked up the zone's offset as if the UTC clock were local time, so in the hours between the change in UTC and in local time (8 PM to 2 AM in Chicago) the offset came from the wrong side: 2027-03-14T05:30Z was written as 00:30 instead of 23:30 CST. Applies to created and updated events and to series made all-day. A fall-back's first repeated hour is written in daylight time, as RFC 5545 reads it, and a spring-forward's skipped hour is never written.
