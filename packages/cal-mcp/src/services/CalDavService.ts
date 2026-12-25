@@ -115,22 +115,25 @@ function widened(start: string, end: string): { start: string; end: string } {
 const MAX_EXPANDED_SEPARATELY = 100;
 
 /**
- * Whether one of `props` contains `text` (lower case) anywhere in a stored
- * calendar object, without parsing it: lines are unfolded and TEXT escapes
- * undone, as the parser does.
+ * Whether one of `props` contains `text` anywhere in a stored calendar object,
+ * in any case, without parsing it: lines are unfolded and TEXT escapes undone,
+ * as the parser does.
  */
 function mentions(ics: string, text: string, props: string[]): boolean {
+  // toLowerCase writes a capital sigma in two ways, depending on its neighbours,
+  // which here include the property name.
+  const lower = (s: string) => s.toLowerCase().replaceAll("ς", "σ");
   const name = new RegExp(`^(?:${props.join("|")})[;:]`, "i");
+  const wanted = lower(text);
   return ics
     .replace(/\r?\n[ \t]/g, "")
     .split("\n")
     .some(
       (line) =>
         name.test(line) &&
-        line
-          .replace(/\\([\\;,nN])/g, (_, c) => (c === "n" || c === "N" ? "\n" : c))
-          .toLowerCase()
-          .includes(text),
+        lower(
+          line.replace(/\\([\\;,nN])/g, (_, c) => (c === "n" || c === "N" ? "\n" : c)),
+        ).includes(wanted),
     );
 }
 
@@ -1209,10 +1212,9 @@ export class CalDavService implements IcsCalendarBackend {
       const calendar = await this.findCalendar(client, calendarName, account.id);
 
       const wide = widened(start, end);
-      const objects =
-        mentioning === undefined
-          ? await client.fetchCalendarObjects({ calendar, timeRange: wide, expand: true })
-          : await this.fetchMentioning(client, calendar, wide, mentioning, ["SUMMARY", "LOCATION"]);
+      const objects = !mentioning
+        ? await client.fetchCalendarObjects({ calendar, timeRange: wide, expand: true })
+        : await this.fetchMentioning(client, calendar, wide, mentioning, ["SUMMARY", "LOCATION"]);
 
       const summaries: EventSummary[] = [];
       for (const obj of objects) {
@@ -1262,14 +1264,13 @@ export class CalDavService implements IcsCalendarBackend {
       const calendar = await this.findCalendar(client, calendarName, account.id);
 
       const wide = widened(start, end);
-      const objects =
-        mentioning === undefined
-          ? await client.fetchCalendarObjects({ calendar, timeRange: wide, expand: true })
-          : await this.fetchMentioning(client, calendar, wide, mentioning, [
-              "SUMMARY",
-              "LOCATION",
-              "DESCRIPTION",
-            ]);
+      const objects = !mentioning
+        ? await client.fetchCalendarObjects({ calendar, timeRange: wide, expand: true })
+        : await this.fetchMentioning(client, calendar, wide, mentioning, [
+            "SUMMARY",
+            "LOCATION",
+            "DESCRIPTION",
+          ]);
 
       const events: EventFull[] = [];
       for (const obj of objects) {

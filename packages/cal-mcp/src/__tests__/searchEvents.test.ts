@@ -102,6 +102,7 @@ describe("search_events expands only what matches", () => {
     ["a parameter", "SUMMARY;LANGUAGE=en:Dentist", "dentist"],
     ["escaped characters", "SUMMARY:Smith\\, Jones\\; a\\\\b", "smith, jones; a\\b"],
     ["a line break", "LOCATION:Main St\\nDallas", "st\ndallas"],
+    ["a sigma at the start", "SUMMARY:Σ. Παπαδόπουλος", "Σ. Παπ"],
     ["accents", "SUMMARY:CAFÉ", "café"],
     ["a line separator", "SUMMARY:One\u2028dentist", "dentist"],
   ])("finds text with %s", async (_, line, query) => {
@@ -125,6 +126,11 @@ describe("search_events expands only what matches", () => {
     client.fetchCalendarObjects.mockRejectedValueOnce(new Error("incomplete response"));
     expect(await search("dentist")).toEqual(["a"]);
     expect(listings()).toHaveLength(1);
+  });
+
+  it("returns every event for an empty query, also one without a title", async () => {
+    serve({ a: ics("a"), b: ics("b", "SUMMARY:Standup") });
+    expect(await search("")).toEqual(["a", "b"]);
   });
 
   it("lists the range when the server leaves out an event's data", async () => {
