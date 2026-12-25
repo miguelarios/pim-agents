@@ -4,9 +4,11 @@
  * report a dropped connection is the thing under test, so neither is mocked.
  */
 import net from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { dispatchTool } from "@miguelarios/pim-core/mcp";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ImapService } from "../services/ImapService.js";
 import { SmtpService } from "../services/SmtpService.js";
+import { EMAIL_TOOLS } from "../tools/emailTools.js";
 
 type Reply = (socket: net.Socket, tag: string) => void;
 const reset: Reply = (socket) => socket.resetAndDestroy();
@@ -132,8 +134,7 @@ describe("an IMAP connection lost mid-call", () => {
   });
 
   it("does not report a change it could not make as refused", async () => {
-    const port = await imapServer({ "UID MOVE": reset, "UID STORE": reset }, "MOVE");
-    await expect(imapAt(port).moveEmails("INBOX", [1], "Old")).rejects.toMatchObject(FAILED);
+    const port = await imapServer({ "UID STORE": reset }, "MOVE");
     await expect(imapAt(port).markEmails("INBOX", [1], ["\\Seen"], "add")).rejects.toMatchObject(
       FAILED,
     );
@@ -156,14 +157,17 @@ describe("an IMAP connection lost mid-call", () => {
     );
   });
 
-  it("says a copy or a saved message may have gone through, and not to just retry", async () => {
+  it("says a move, copy or saved message may have gone through, and not to just retry", async () => {
     const maybeSaved = {
       code: "CONNECTION_FAILED",
       isRetryable: false,
-      message: expect.stringContaining("may have been saved"),
+      message: expect.stringContaining("may have been done anyway"),
     };
     const port = await imapServer({ "UID COPY": reset, APPEND: reset });
     await expect(imapAt(port).copyEmails("INBOX", [1], "Old")).rejects.toMatchObject(maybeSaved);
+    // The server may go on moving after the client is gone, and a second move would then copy twice.
+    const moving = await imapServer({ "UID MOVE": reset }, "MOVE UIDPLUS");
+    await expect(imapAt(moving).moveEmails("INBOX", [1], "Old")).rejects.toMatchObject(maybeSaved);
     await expect(imapAt(port).appendMessage("Drafts", MESSAGE, [])).rejects.toMatchObject(
       maybeSaved,
     );
@@ -175,6 +179,28 @@ describe("an IMAP connection lost mid-call", () => {
       isRetryable: false,
       message: expect.stringContaining("Copied to Old"),
     });
+  });
+});
+
+describe("a connection lost while looking up a special folder", () => {
+  const dispatch = async (name: string, args: Record<string, unknown>) => {
+    const imap = imapAt(await imapServer({ LIST: reset }, "MOVE UIDPLUS"));
+    const moveEmails = vi.spyOn(imap, "moveEmails").mockResolvedValue(undefined);
+    vi.spyOn(imap, "matchEmails").mockResolvedValue({ uids: [1], sample: [] });
+    vi.spyOn(imap, "fetchThread").mockResolvedValue({ rootMessageId: null, messages: [] });
+    const result = await dispatchTool(EMAIL_TOOLS, name, args, { imap } as never);
+    return { result, moveEmails };
+  };
+
+  it.each([
+    ["get_thread", { uid: 1 }],
+    ["update_draft", { uid: 1, subject: "x" }],
+    ["move_email", { query: { from: "a@ex.test" }, destination: "Trash" }],
+  ])("fails %s instead of going on as if there were none", async (name, args) => {
+    const { result, moveEmails } = await dispatch(name, args);
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result)).toContain("CONNECTION_FAILED");
+    expect(moveEmails).not.toHaveBeenCalled();
   });
 });
 

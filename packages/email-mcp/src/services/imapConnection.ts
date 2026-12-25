@@ -51,7 +51,6 @@ const REPEATABLE = [
   "status",
   "search",
   "fetchOne",
-  "messageMove",
   "messageDelete",
   "messageFlagsAdd",
   "messageFlagsRemove",
@@ -60,8 +59,12 @@ const REPEATABLE = [
   "mailboxDelete",
 ] as const;
 
-/** Commands that add a message, so repeating one that did go through duplicates it. */
-const ADDS_A_MESSAGE = ["append", "messageCopy"] as const;
+/**
+ * Commands that add a message, so repeating one that did go through duplicates
+ * it. A move is one of them: a server can go on moving after the client is gone,
+ * and a second move then copies messages the first has not removed yet.
+ */
+const ADDS_A_MESSAGE = ["append", "messageCopy", "messageMove"] as const;
 
 /**
  * An error for a change that may have been made before the connection was lost.
@@ -118,7 +121,7 @@ export function guardConnection(client: ImapFlow, socketTimeout: number): ImapFl
     guard(name, (error) => {
       const cause = toImapError(error);
       return cause instanceof ConnectionError
-        ? outcomeUnknown(cause, "The connection was lost, so the message may have been saved.")
+        ? outcomeUnknown(cause, "The connection was lost, so it may have been done anyway.")
         : error;
     });
   }
