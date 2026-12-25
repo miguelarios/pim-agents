@@ -6,13 +6,13 @@ import {
   getTimezone,
   toPimError,
 } from "@miguelarios/pim-core";
-import { ImapFlow } from "imapflow";
-import { type Attachment, simpleParser } from "mailparser";
+import { type FetchMessageObject, ImapFlow } from "imapflow";
+import { type Attachment, type ParsedMail, simpleParser } from "mailparser";
 import { uidSort } from "../imapSort.js";
 import { type SearchParams, buildSearchCriteria, criteriaForServer } from "../search.js";
 import { uidSets } from "../uidSet.js";
 import { toImapError } from "./imapErrors.js";
-import { REST_OF_SECTION, fetchWithoutAttachments } from "./partialSource.js";
+import { parseWithoutAttachments } from "./partialSource.js";
 
 export interface EmailSummary {
   uid: number;
@@ -103,6 +103,7 @@ export interface AttachmentMeta {
 export interface BodyPartNode {
   part?: string;
   type?: string;
+  /** Content-ID, angle brackets included. */
   id?: string;
   disposition?: string;
   size?: number;
@@ -192,13 +193,11 @@ export interface SearchOptions {
 }
 
 /**
- * How much of a message `fetchEmail` reads up front. It covers nearly all mail
- * without attachments, which therefore still takes a single round trip.
+ * How much of a message `fetchEmail` reads first. Nearly all mail fits, and so
+ * takes one round trip as it would if read whole. Below this size, reading the
+ * attachments too costs little more than the round trip that could avoid it.
  */
-export const FIRST_SLICE_BYTES = 256 * 1024;
-
-/** An image a body shows as text rather than embedding it from an attribute. */
-const IMAGE_DATA_AS_TEXT = /(?<!["'=])data:image\/\w+;base64,/;
+export const FIRST_SLICE_BYTES = 512 * 1024;
 
 export class ImapService {
   private config: EmailConfig;
@@ -558,31 +557,28 @@ export class ImapService {
     }
   }
 
-  /** The rest of a message whose first bytes are `head`. */
-  private async fetchRemainingSource(client: ImapFlow, uid: number, head: Buffer): Promise<Buffer> {
-    const rest = await client.fetchOne(
-      String(uid),
-      { source: { start: head.length, maxLength: REST_OF_SECTION } },
-      { uid: true },
-    );
-    if (!rest || !rest.source) {
+  /** Parses a message given its first bytes, downloading as much more as that takes. */
+  private async parseMessage(
+    client: ImapFlow,
+    uid: number,
+    head: Buffer,
+    { size, bodyStructure }: FetchMessageObject,
+  ): Promise<ParsedMail> {
+    // Also true when the server ignored the range and sent everything.
+    if (head.length === size) return simpleParser(head);
+    if (size && size > head.length && head.length === FIRST_SLICE_BYTES) {
+      const root = bodyStructure as BodyPartNode | undefined;
+      const parsed = await parseWithoutAttachments(client, uid, head, size, root);
+      if (parsed) return parsed;
+    }
+    const whole = await client.fetchOne(String(uid), { source: true }, { uid: true });
+    if (!whole || !whole.source) {
       throw new EmailError(`Email UID ${uid} not found`, ErrorCode.EMAIL_NOT_FOUND, uid);
     }
-    return Buffer.concat([head, rest.source]);
+    return simpleParser(whole.source);
   }
 
-  /**
-   * The bytes of large attachments are left on the server: nothing here returns
-   * them. That includes images the HTML embeds by Content-ID, unless
-   * `inlineImages` asks for them. mailparser writes those into `htmlBody` as
-   * data: URIs, which are only complete when it is set; a caller that converts
-   * or sanitises the HTML drops them anyway.
-   */
-  async fetchEmail(
-    folder: string,
-    uid: number,
-    { inlineImages = true }: { inlineImages?: boolean } = {},
-  ): Promise<EmailFull> {
+  async fetchEmail(folder: string, uid: number): Promise<EmailFull> {
     const client = this.createClient();
     try {
       await client.connect();
@@ -602,18 +598,7 @@ export class ImapService {
           throw new EmailError(`Email UID ${uid} not found`, ErrorCode.EMAIL_NOT_FOUND, uid);
         }
 
-        const head = fetchResult.source;
-        const isWhole = head.length !== FIRST_SLICE_BYTES || fetchResult.size === head.length;
-        const partial = isWhole
-          ? undefined
-          : await fetchWithoutAttachments(client, uid, head, fetchResult, inlineImages);
-        let parsed = await simpleParser(
-          partial ?? (isWhole ? head : await this.fetchRemainingSource(client, uid, head)),
-        );
-        if (partial && !inlineImages && parsed.html && IMAGE_DATA_AS_TEXT.test(parsed.html)) {
-          // The image would survive into the converted body, so it has to be real.
-          parsed = await simpleParser(await this.fetchRemainingSource(client, uid, head));
-        }
+        const parsed = await this.parseMessage(client, uid, fetchResult.source, fetchResult);
         const replyTo = addressList(parsed.replyTo);
         const bcc = addressList(parsed.bcc);
         const attachmentParts = collectAttachmentParts(fetchResult.bodyStructure);

@@ -38,7 +38,11 @@ vi.mock("imapflow", () => ({
     getMailboxLock: mockGetMailboxLock.mockResolvedValue({
       release: vi.fn(),
     }),
-    fetchOne: mockFetchOne,
+    // A server states a message's size when asked, which these fixtures leave out.
+    fetchOne: async (range: string, query: any, options: any) => {
+      const reply = await mockFetchOne(range, query, options);
+      return reply?.source && query.size ? { size: reply.source.length, ...reply } : reply;
+    },
     fetch: mockFetch,
     search: mockSearch,
     messageMove: mockMessageMove,
