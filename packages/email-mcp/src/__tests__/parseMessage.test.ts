@@ -43,11 +43,11 @@ function render(part: Part, depth = 0): string {
   return `Content-Type: ${part.type}; boundary="${boundary}"\r\n\r\n${children.join("")}--${boundary}--\r\n`;
 }
 
-async function read(part: Part) {
+async function read(part: Part, bodyStructure: Part = part) {
   const source = Buffer.from(
     `From: a@example.com\r\nSubject: Hi\r\nMIME-Version: 1.0\r\n${render(part)}`,
   );
-  mockFetchOne.mockResolvedValueOnce({ source, bodyStructure: part });
+  mockFetchOne.mockResolvedValueOnce({ source, bodyStructure });
   const service = new ImapService({
     imap: { host: "imap.test.com", port: 993, secure: true, user: "u", pass: "p" },
     smtp: { host: "smtp.test.com", port: 587, secure: false, user: "u", pass: "p" },
@@ -83,10 +83,21 @@ describe("fetchEmail body parsing (#231)", () => {
     ["after an alternative", multipart("mixed", multipart("alternative", text, html), text)],
     ["beside an empty HTML part", multipart("mixed", emptyHtml, text)],
   ])("keeps plain text shown beside an HTML part: %s", async (_, part) => {
-    const { email, full } = await read(part);
+    const { email, full, calls } = await read(part);
 
+    expect(calls).toBe(1);
     expect(email.htmlBody).toContain("&amp; unsubscribe");
     expect(email.htmlBody).toBe(full.html);
     expect(email.textBody).toBe(full.text);
+  });
+
+  it.each([
+    ["HTML", html],
+    ["empty HTML", emptyHtml],
+  ])("keeps plain text beside %s that the server describes as something else", async (_, part) => {
+    const { email, full } = await read(multipart("mixed", part, text), text);
+
+    expect(email.htmlBody).toContain("&amp; unsubscribe");
+    expect(email.htmlBody).toBe(full.html);
   });
 });
