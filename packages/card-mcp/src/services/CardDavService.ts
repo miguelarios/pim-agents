@@ -194,16 +194,39 @@ function anyPropertyContains(token: string): AddressBookFilter {
   };
 }
 
-function uidEquals(uid: string): AddressBookFilter {
+function uidMatches(uid: string, matchType: "equals" | "contains"): AddressBookFilter {
   return {
     "prop-filter": {
       _attributes: { name: "UID" },
       "text-match": {
-        _attributes: { collation: "i;unicode-casemap", "match-type": "equals" },
+        _attributes: { collation: "i;unicode-casemap", "match-type": matchType },
         _text: uid,
       },
     },
   };
+}
+
+/**
+ * Whether a filtered query can find this UID as `parseVCard` reports it.
+ * parseVCard keeps a UID's backslash escapes while a server compares the
+ * unescaped value, xml-js rewrites a literal `&amp;`, a control character
+ * makes the request invalid XML, and a card without a UID (read here as "")
+ * matches no filter. Such a UID is only ever compared on this side.
+ */
+function isQueryableUid(uid: string): boolean {
+  return uid !== "" && !/[\\&\p{Cc}]/u.test(uid);
+}
+
+/**
+ * The URL a card is stored at by convention, `<book>/<uid>.vcf`: where
+ * `createContact` and most clients put it. Only for a UID made of characters
+ * that mean the same in a URL and in a filename. Any other (a slash, a `%`,
+ * a `?`) could name something outside the book, so it gets no URL at all
+ * rather than an encoded one the server might decode back into a path.
+ */
+function conventionalCardUrl(bookUrl: URL, uid: string): string | undefined {
+  if (!/^[A-Za-z0-9_.:@=+-]+$/.test(uid)) return undefined;
+  return `${bookUrl.origin}${bookUrl.pathname.replace(/\/*$/, "/")}${uid}.vcf`;
 }
 
 /** An email as the resolve result reports it: the address, and its type when it has one. */
@@ -645,6 +668,63 @@ export class CardDavService implements ContactsBackend {
       contact: applyDetailLevel(parseVCard(v.data), detailLevel),
       located: { bookUrl: addressBookUrl, ...v },
     }));
+  }
+
+  /**
+   * The contacts in one book with this UID: none, one, or more if a server
+   * let two cards share it. Tries the cheapest question first: the card at
+   * its conventional URL, then the server's UID filter, then the whole book.
+   * The UID is compared here whichever one answered.
+   *
+   * A card found at its URL ends the search, so a second card with the same
+   * UID in the same book goes unnoticed then. RFC 6352 §5.1 forbids that
+   * state; the same UID in another book is still seen, since every book is asked.
+   */
+  async findContacts(
+    addressBookUrl: string,
+    uid: string,
+    opts: { detailLevel?: DetailLevel } = {},
+  ): Promise<Contact[]> {
+    const detailLevel = opts.detailLevel ?? "summary";
+    const withUid = (raw: RawVCard[]) =>
+      raw
+        .map((v) => parseVCard(v.data))
+        .filter((c) => c.uid === uid)
+        .map((c) => applyDetailLevel(c, detailLevel));
+
+    if (this.serverSearch && isQueryableUid(uid)) {
+      const atUrl = withUid(await this.fetchConventionalVCard(addressBookUrl, uid));
+      if (atUrl.length > 0) return atUrl;
+      // "contains", because some files say "UID: x" and only parseVCard drops that space.
+      const queried = await this.queryVCards(addressBookUrl, uidMatches(uid, "contains"));
+      if (queried) return withUid(queried);
+    }
+    return withUid(await this.fetchRawVCards(addressBookUrl));
+  }
+
+  /**
+   * The card stored at `<book>/<uid>.vcf`, or nothing. A server loads one row
+   * for this, where a UID filter makes sabre/dav (Nextcloud) read and parse
+   * every card in the book.
+   */
+  private async fetchConventionalVCard(addressBookUrl: string, uid: string): Promise<RawVCard[]> {
+    const url = conventionalCardUrl(new URL(addressBookUrl, this.config.url), uid);
+    if (!url) return [];
+    const client = await this.ensureConnected();
+    try {
+      const vcards = await client.fetchVCards({
+        addressBook: { url: addressBookUrl } as any,
+        objectUrls: [url],
+      });
+      return vcards.flatMap((v) => (v.data ? [{ url: v.url, etag: v.etag, data: v.data }] : []));
+    } catch (error) {
+      // tsdav throws for an answer without that card, a 404 included. Anything
+      // else (no connection) would fail the next question the same way.
+      if (error instanceof Error && /^(Collection query|VCard fetch) failed/.test(error.message)) {
+        return [];
+      }
+      throw toPimError(error instanceof Error ? error : new Error(String(error)));
+    }
   }
 
   /** Every card in a book, bodies included: tsdav's etag REPORT followed by a multiget. */
@@ -1163,7 +1243,7 @@ export class CardDavService implements ContactsBackend {
     // The UID is re-checked on what comes back either way: the query's
     // collation is case-insensitive, and UIDs are not.
     const raw =
-      (await this.queryVCards(addressBookUrl, uidEquals(uid))) ??
+      (await this.queryVCards(addressBookUrl, uidMatches(uid, "equals"))) ??
       (await this.fetchRawVCards(addressBookUrl));
     return raw.find((v) => parseVCard(v.data).uid === uid);
   }
