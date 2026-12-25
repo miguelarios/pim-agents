@@ -8,8 +8,8 @@ import { ImapPool } from "../services/ImapPool.js";
 const realSetTimeout = setTimeout;
 
 /**
- * A scripted IMAP server, so these run against the real imapflow: the pool
- * leans on its command queue, which a mock would only restate.
+ * A scripted IMAP server, so these run against the real imapflow: what
+ * the pool relies on is how that behaves when a connection dies or stalls.
  */
 class FakeImap {
   /** Everything after login, as `<connection><direction> <command>`. */
@@ -19,7 +19,8 @@ class FakeImap {
   /** Runs before a command is answered; return false to leave it unanswered. */
   before: (command: string, socket: net.Socket) => boolean | undefined = () => undefined;
   missing = new Set<string>();
-  replyDelay = 0;
+  /** Connections, by number, whose answers after login are held back this long. */
+  slow = new Map<number, number>();
   /** New connections are greeted once this resolves. */
   greeting = Promise.resolve();
   refuseLogin = false;
@@ -53,7 +54,7 @@ class FakeImap {
       const [tag, ...rest] = line.split(" ");
       const command = rest.join(" ");
       const setup = /^(CAPABILITY|LOGIN|NAMESPACE|ENABLE|ID|LIST|LSUB|LOGOUT)/.test(command);
-      if (!setup) await new Promise((r) => realSetTimeout(r, this.replyDelay));
+      if (!setup) await new Promise((r) => realSetTimeout(r, this.slow.get(id) ?? 0));
       if (socket.destroyed) return;
       const reply = (...lines: string[]) => {
         if (!setup) this.log.push(`${id}< ${command.split(" ").slice(0, 2).join(" ")}`);
@@ -105,33 +106,25 @@ const flagsIn = (folder: string) => async (client: ImapFlow) => {
   }
 };
 
-const flag = (folder: string) => async (client: ImapFlow) => {
-  const lock = await client.getMailboxLock(folder);
-  try {
-    return await client.messageFlagsAdd("1", ["\\Seen"], { uid: true });
-  } finally {
-    lock.release();
-  }
-};
-
 describe("ImapPool", () => {
   let server: FakeImap;
   let port: number;
   let pool: ImapPool;
 
-  const makePool = (size: number, tamper: (client: ImapFlow) => void = () => {}) =>
-    new ImapPool(() => {
-      const client = new ImapFlow({
-        host: "127.0.0.1",
-        port,
-        secure: false,
-        auth: { user: "u", pass: "p" },
-        logger: false,
-        disableAutoIdle: true,
-      });
-      tamper(client);
-      return client;
-    }, size);
+  const makePool = (size: number) =>
+    new ImapPool(
+      () =>
+        new ImapFlow({
+          host: "127.0.0.1",
+          port,
+          secure: false,
+          auth: { user: "u", pass: "p" },
+          logger: false,
+          disableAutoIdle: true,
+        }),
+      size,
+    );
+  const readInbox = () => pool.read("INBOX", flagsIn("INBOX"));
 
   beforeEach(async () => {
     server = new FakeImap();
@@ -141,168 +134,126 @@ describe("ImapPool", () => {
 
   afterEach(async () => {
     vi.useRealTimers();
-    pool.closeIdle();
+    pool.close();
     await server.stop();
   });
 
-  it("logs in once for calls that follow each other, and on any folder", async () => {
-    expect(await pool.read("INBOX", flagsIn("INBOX"))).toBe("INBOX");
-    expect(await pool.read("INBOX", flagsIn("INBOX"))).toBe("INBOX");
+  it("logs in once for reads that follow each other, on any folder", async () => {
+    expect(await readInbox()).toBe("INBOX");
+    expect(await readInbox()).toBe("INBOX");
     expect(await pool.read("Sent", flagsIn("Sent"))).toBe("Sent");
-    expect(await pool.write("INBOX", flag("INBOX"))).toBe(true);
     expect(server.logins).toBe(1);
   });
 
+  it("keeps nothing when the size is 0", async () => {
+    pool = makePool(0);
+    await readInbox();
+    await readInbox();
+    expect(server.logins).toBe(2);
+    await vi.waitFor(() => expect(server.sockets.size).toBe(0));
+    expect(server.commands("LOGOUT")).toHaveLength(2);
+  });
+
   describe("freshness", () => {
-    it("selects the mailbox again before every call on a kept connection", async () => {
-      await pool.read("INBOX", flagsIn("INBOX"));
+    const order = () => server.log.map((l) => l.split(" ").slice(0, 2).join(" "));
+
+    it("selects the mailbox again, and waits for that, before every read", async () => {
+      await readInbox();
       server.log = [];
-      await pool.read("INBOX", flagsIn("INBOX"));
-      await pool.write("INBOX", flag("INBOX"));
-      expect(server.log.filter((l) => l.includes(">")).map((l) => l.split(" ")[1])).toEqual([
-        "SELECT",
-        "UID",
-        "SELECT",
-        "UID",
-      ]);
+      await readInbox();
+      expect(order()).toEqual(["1> SELECT", "1< SELECT", "1> UID", "1< UID"]);
     });
 
     it("selects it again when the folder is spelled another way", async () => {
-      await pool.read("INBOX", flagsIn("INBOX"));
+      await readInbox();
       await pool.read("inbox", flagsIn("inbox"));
       expect(server.commands("SELECT")).toHaveLength(2);
     });
 
     it("refreshes the open mailbox before a STATUS", async () => {
-      await pool.read("INBOX", flagsIn("INBOX"));
+      await readInbox();
       server.log = [];
       await pool.read(undefined, (client) => client.status("INBOX", { messages: true }));
-      expect(server.log[0]).toMatch(/> SELECT INBOX/);
-    });
-
-    it("never lets the call overtake the SELECT when that has to LIST first", async () => {
-      await pool.read("INBOX", flagsIn("INBOX"));
-      server.log = [];
-      // list() replaces what imapflow knows of each folder; an unlisted one is
-      // looked up again before it is selected.
-      await pool.read("INBOX", async (client) => {
-        (client as unknown as { folders: Map<string, unknown> }).folders.clear();
-      });
-      server.log = [];
-      await pool.read("INBOX", flagsIn("INBOX"));
-      expect(server.log.map((l) => l.split(" ").slice(0, 2).join(" "))).toEqual([
-        "1> SELECT",
-        "1< SELECT",
-        "1> UID",
-        "1< UID",
-      ]);
-    });
-  });
-
-  describe("sending the first command with the SELECT", () => {
-    const order = () => server.log.map((l) => l.split(" ").slice(0, 2).join(" "));
-
-    it("does so for a read", async () => {
-      await pool.read("INBOX", flagsIn("INBOX"));
-      server.log = [];
-      server.replyDelay = 50;
-      expect(await pool.read("INBOX", flagsIn("INBOX"))).toBe("INBOX");
-      expect(order()).toEqual(["1> SELECT", "1> UID", "1< SELECT", "1< UID"]);
-    });
-
-    it("never does so for a write", async () => {
-      await pool.read("INBOX", flagsIn("INBOX"));
-      server.log = [];
-      server.replyDelay = 50;
-      await pool.write("INBOX", flag("INBOX"));
-      expect(order()).toEqual(["1> SELECT", "1< SELECT", "1> UID", "1< UID"]);
-    });
-
-    it("waits its turn, with the same result, when imapflow's internals have moved", async () => {
-      pool = makePool(3, (client) => {
-        // The wrapper finds no queue to look at while it is being installed.
-        const internals = client as unknown as { requestQueue: unknown };
-        const queue = internals.requestQueue;
-        internals.requestQueue = undefined;
-        queueMicrotask(() => {
-          internals.requestQueue = queue;
-        });
-      });
-      await pool.read("INBOX", flagsIn("INBOX"));
-      server.log = [];
-      server.replyDelay = 50;
-      expect(await pool.read("INBOX", flagsIn("INBOX"))).toBe("INBOX");
-      expect(order()).toEqual(["1> SELECT", "1< SELECT", "1> UID", "1< UID"]);
+      expect(order()).toEqual(["1> SELECT", "1< SELECT", "1> STATUS", "1< STATUS"]);
     });
   });
 
   describe("a connection that died while idle", () => {
-    it("is replaced, for a read and for a write", async () => {
-      for (const call of [
-        () => pool.read("INBOX", flagsIn("INBOX")),
-        () => pool.write("INBOX", flag("INBOX")),
-      ]) {
-        await call();
-        const before = server.logins;
-        for (const socket of server.sockets) socket.resetAndDestroy();
-        await new Promise((r) => setTimeout(r, 20));
-        await expect(call()).resolves.toBeTruthy();
-        expect(server.logins).toBe(before + 1);
-      }
-    });
-
-    it("is replaced when the reset only shows once the command is sent", async () => {
-      await pool.read("INBOX", flagsIn("INBOX"));
-      let once = true;
-      server.before = (command, socket) => {
-        if (!once || !command.startsWith("SELECT")) return undefined;
-        once = false;
-        socket.resetAndDestroy();
-        return false;
-      };
-      expect(await pool.read("INBOX", flagsIn("INBOX"))).toBe("INBOX");
+    it("is replaced", async () => {
+      await readInbox();
+      for (const socket of server.sockets) socket.resetAndDestroy();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(await readInbox()).toBe("INBOX");
       expect(server.logins).toBe(2);
     });
 
-    it.each(["read", "write"] as const)("is given up when it stays silent (%s)", async (kind) => {
-      await pool.read("INBOX", flagsIn("INBOX"));
-      const [stuck] = server.sockets;
-      server.before = (_command, socket) => (socket === stuck ? false : undefined);
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      const work = vi.fn(kind === "read" ? flagsIn("INBOX") : flag("INBOX"));
-      const result = pool[kind]("INBOX", work as (client: ImapFlow) => Promise<unknown>);
-      await vi.advanceTimersByTimeAsync(3_000);
-      vi.useRealTimers();
-      await expect(result).resolves.toBeTruthy();
-      // A write is not started on a connection that has not answered.
-      if (kind === "write") expect(work).toHaveBeenCalledTimes(1);
-      expect(server.commands("UID STORE")).toHaveLength(kind === "write" ? 1 : 0);
+    it("is replaced when the reset only shows once it is used", async () => {
+      await readInbox();
+      server.before = (_command, socket) => {
+        server.before = () => undefined;
+        socket.resetAndDestroy();
+        return false;
+      };
+      const work = vi.fn(flagsIn("INBOX"));
+      expect(await pool.read("INBOX", work)).toBe("INBOX");
+      expect(work).toHaveBeenCalledTimes(1);
+      expect(server.logins).toBe(2);
+    });
+
+    it("costs a fraction of a second when it stays silent, and is dropped", async () => {
+      await Promise.all([readInbox(), readInbox()]);
+      const stuck = new Set(server.sockets);
+      server.before = (_command, socket) => (stuck.has(socket) ? false : undefined);
+      const work = vi.fn(flagsIn("INBOX"));
+      const started = performance.now();
+      expect(await pool.read("INBOX", work)).toBe("INBOX");
+      expect(performance.now() - started).toBeLessThan(1_000);
+      expect(work).toHaveBeenCalledTimes(1);
+      expect(server.logins).toBe(3);
+      // The other one was idle over the same outage.
+      await vi.waitFor(() => expect(server.sockets.size).toBe(1));
+    });
+
+    it("reports what the new connection ran into", async () => {
+      await readInbox();
+      server.refuseLogin = true;
+      server.before = (command) => !command.startsWith("SELECT");
+      await expect(readInbox()).rejects.toMatchObject({ authenticationFailed: true });
+      await vi.waitFor(() => expect(server.sockets.size).toBe(0));
     });
   });
 
-  it("never sends a write twice, even when its reply is lost", async () => {
-    await pool.read("INBOX", flagsIn("INBOX"));
+  describe("a slow server", () => {
+    it("is still used when it answers before a new login would", async () => {
+      await readInbox();
+      server.slow.set(1, 400);
+      server.greeting = new Promise(() => {});
+      expect(await readInbox()).toBe("INBOX");
+      // The login that was started alongside is given up, not left behind.
+      await vi.waitFor(() => expect(server.sockets.size).toBe(1));
+      server.slow.clear();
+      await readInbox();
+      expect(server.logins).toBe(2);
+    });
+
+    it("is given up for a new connection that is ready first", async () => {
+      await readInbox();
+      server.slow.set(1, 5_000);
+      const started = performance.now();
+      expect(await readInbox()).toBe("INBOX");
+      expect(performance.now() - started).toBeLessThan(2_000);
+      expect(server.logins).toBe(2);
+    });
+  });
+
+  it("does not repeat a read that fails once it has started", async () => {
+    await readInbox();
     server.before = (command, socket) => {
-      if (!command.startsWith("UID STORE")) return undefined;
+      if (!command.startsWith("UID FETCH")) return undefined;
       socket.resetAndDestroy();
       return false;
     };
-    const work = vi.fn(async (client: ImapFlow) => {
-      if (!(await flag("INBOX")(client))) throw new Error("not stored");
-    });
-    await expect(pool.write("INBOX", work)).rejects.toThrow();
-    expect(work).toHaveBeenCalledTimes(1);
-    expect(server.commands("UID STORE")).toHaveLength(1);
-  });
-
-  it("does not repeat a read that fails after the connection answered", async () => {
-    await pool.read("INBOX", flagsIn("INBOX"));
-    server.before = (command, socket) => {
-      if (!command.startsWith("UID FETCH")) return undefined;
-      setTimeout(() => socket.resetAndDestroy(), 20);
-      return false;
-    };
-    await expect(pool.read("INBOX", flagsIn("INBOX"))).rejects.toThrow();
+    await expect(readInbox()).rejects.toThrow();
     expect(server.logins).toBe(1);
   });
 
@@ -311,7 +262,7 @@ describe("ImapPool", () => {
     server.missing.add("Old");
     await expect(pool.read("Old", flagsIn("Old"))).rejects.toMatchObject({ mailboxMissing: true });
     // The refusal cost nothing: the connection is still good.
-    expect(await pool.read("INBOX", flagsIn("INBOX"))).toBe("INBOX");
+    expect(await readInbox()).toBe("INBOX");
     expect(server.logins).toBe(1);
   });
 
@@ -322,90 +273,36 @@ describe("ImapPool", () => {
     await expect(
       pool.read(undefined, fail(new EmailError("no", ErrorCode.EMAIL_NOT_FOUND))),
     ).rejects.toThrow("no");
-    await pool.read("INBOX", flagsIn("INBOX"));
+    await readInbox();
     expect(server.logins).toBe(1);
     await expect(pool.read("INBOX", fail(new TypeError("odd")))).rejects.toThrow("odd");
-    await pool.read("INBOX", flagsIn("INBOX"));
+    await readInbox();
     expect(server.logins).toBe(2);
   });
 
-  describe("calls at the same time", () => {
-    const both = (n: number, work = flagsIn("INBOX")) =>
-      Promise.all(Array.from({ length: n }, () => pool.read("INBOX", work)));
-
-    it("each get their own connection when none is warm, and only `size` are kept", async () => {
-      await both(5);
-      expect(server.logins).toBe(5);
-      await vi.waitFor(() => expect(server.sockets.size).toBe(3));
-    });
-
-    it("take turns on the warm ones", async () => {
-      await both(3);
-      expect(await both(12)).toEqual(Array(12).fill("INBOX"));
-      expect(server.logins).toBe(3);
-    });
-
-    it("share the one warm connection while more log in", async () => {
-      await both(1);
-      let greet = () => {};
-      server.greeting = new Promise<void>((resolve) => {
-        greet = resolve;
-      });
-      // Nothing else can log in yet, so these can only have used the first.
-      expect(await both(5)).toEqual(Array(5).fill("INBOX"));
-      greet();
-      await vi.waitFor(() => expect(server.logins).toBe(3));
-      expect(await both(6)).toEqual(Array(6).fill("INBOX"));
-      expect(server.logins).toBe(3);
-    });
-
-    it("see the real error when neither the warm connection nor a new one works", async () => {
-      await both(1);
-      server.refuseLogin = true;
-      server.before = (command, socket) => {
-        if (!command.startsWith("SELECT")) return undefined;
-        socket.resetAndDestroy();
-        return false;
-      };
-      const results = await Promise.allSettled(
-        [1, 2, 3].map(() => pool.read("INBOX", flagsIn("INBOX"))),
-      );
-      for (const result of results) {
-        expect(result).toMatchObject({ reason: { authenticationFailed: true } });
-      }
-    });
-
-    it("do not wait for long behind a slow one", async () => {
-      pool = makePool(1);
-      await both(1);
-      let finish = () => {};
-      const slow = pool.read("INBOX", async (client) => {
-        const flags = await flagsIn("INBOX")(client);
-        await new Promise<void>((resolve) => {
-          finish = resolve;
-        });
-        return flags;
-      });
-      expect((await both(1))[0]).toBe("INBOX");
-      expect(server.logins).toBe(2);
-      finish();
-      await slow;
-      await vi.waitFor(() => expect(server.sockets.size).toBe(1));
-    });
+  it("gives reads at the same time a connection each, and keeps only `size`", async () => {
+    const all = await Promise.all(Array.from({ length: 5 }, readInbox));
+    expect(all).toEqual(Array(5).fill("INBOX"));
+    expect(server.logins).toBe(5);
+    await vi.waitFor(() => expect(server.sockets.size).toBe(3));
+    await Promise.all(Array.from({ length: 3 }, readInbox));
+    expect(server.logins).toBe(5);
   });
 
   it("logs an unused connection out before imapflow's own timeout", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    await pool.read("INBOX", flagsIn("INBOX"));
+    await readInbox();
     await vi.advanceTimersByTimeAsync(4 * 60_000);
     vi.useRealTimers();
     await vi.waitFor(() => expect(server.sockets.size).toBe(0));
     expect(server.commands("LOGOUT")).toHaveLength(1);
   });
 
-  it("closes what is idle on request", async () => {
-    await pool.read("INBOX", flagsIn("INBOX"));
-    pool.closeIdle();
+  it("holds nothing open once closed, not even for a read still running", async () => {
+    await Promise.all([readInbox(), readInbox()]);
+    const running = readInbox();
+    pool.close();
+    expect(await running).toBe("INBOX");
     await vi.waitFor(() => expect(server.sockets.size).toBe(0));
   });
 });

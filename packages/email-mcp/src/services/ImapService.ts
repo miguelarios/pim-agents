@@ -189,11 +189,11 @@ export interface SearchOptions {
   sortOrder?: "asc" | "desc";
 }
 
-/** Connections kept open between calls, unless `IMAP_POOL_SIZE` says otherwise. */
+/** Unused connections kept open for later reads, unless `IMAP_POOL_SIZE` says otherwise. */
 const DEFAULT_POOL_SIZE = 3;
 
 /**
- * `0` makes every call log in for itself; an unparseable value falls back to
+ * `0` makes every read log in for itself; an unparseable value falls back to
  * the default. Low by default because servers cap connections per user, shared
  * with every other mail client the user runs.
  */
@@ -212,15 +212,20 @@ export class ImapService {
   constructor(config: EmailConfig) {
     this.config = config;
     this.timezone = getTimezone();
-    this.pool = new ImapPool(() => this.createClient(), poolSize());
+    this.pool = new ImapPool(
+      // A kept connection gets a new SELECT when it is next used, so IDLE would
+      // tell it nothing, and leaving IDLE costs a round trip.
+      () => this.createClient({ disableAutoIdle: true }),
+      poolSize(),
+    );
   }
 
-  /** Closes the connections kept for later calls, at shutdown. */
+  /** Closes the connections kept for later reads, at shutdown. */
   close(): void {
-    this.pool.closeIdle();
+    this.pool.close();
   }
 
-  private createClient(): ImapFlow {
+  private createClient(options: { disableAutoIdle?: boolean } = {}): ImapFlow {
     return new ImapFlow({
       host: this.config.imap.host,
       port: this.config.imap.port,
@@ -230,9 +235,7 @@ export class ImapService {
         pass: this.config.imap.pass,
       },
       logger: false,
-      // The pool refreshes a mailbox when it is next used. Leaving IDLE first
-      // would cost that call a round trip.
-      disableAutoIdle: true,
+      ...options,
     });
   }
 
@@ -426,6 +429,7 @@ export class ImapService {
       },
       { uid: true },
     )) {
+      if (isFlagUpdate(msg)) continue;
       summaries.push(this.toSummary(msg));
     }
     return summaries;
@@ -531,6 +535,7 @@ export class ImapService {
                 { envelope: true, flags: true, bodyStructure: true, uid: true },
                 { uid: true },
               )) {
+                if (isFlagUpdate(msg)) continue;
                 found.push({ ...this.toSummary(msg), folder });
               }
             } finally {
@@ -735,36 +740,40 @@ export class ImapService {
     uids: number[],
     destination: string,
   ): Promise<Array<{ uid: number; destinationUid: number }> | undefined> {
+    const client = this.createClient();
     try {
-      return await this.pool.write(folder, async (client) => {
-        const lock = await client.getMailboxLock(folder);
-        try {
-          const result = await client.messageCopy(uids.join(","), destination, { uid: true });
-          if (!result) throw await this.refusedTransfer(client, "Copy", destination);
-          if (!result.uidMap) return undefined;
-          return [...result.uidMap].map(([uid, destinationUid]) => ({ uid, destinationUid }));
-        } finally {
-          lock.release();
-        }
-      });
+      await client.connect();
+      const lock = await client.getMailboxLock(folder);
+      try {
+        const result = await client.messageCopy(uids.join(","), destination, { uid: true });
+        if (!result) throw await this.refusedTransfer(client, "Copy", destination);
+        if (!result.uidMap) return undefined;
+        return [...result.uidMap].map(([uid, destinationUid]) => ({ uid, destinationUid }));
+      } finally {
+        lock.release();
+      }
     } catch (error) {
       if (error instanceof EmailError) throw error;
       throw toImapError(error, folder);
+    } finally {
+      await client.logout().catch(() => {});
     }
   }
 
   async moveEmails(folder: string, uids: number[], destination: string): Promise<void> {
+    const client = this.createClient();
     try {
-      await this.pool.write(folder, async (client) => {
-        const lock = await client.getMailboxLock(folder);
-        try {
-          for (const set of uidSets(uids)) await this.moveOrThrow(client, set, destination);
-        } finally {
-          lock.release();
-        }
-      });
+      await client.connect();
+      const lock = await client.getMailboxLock(folder);
+      try {
+        for (const set of uidSets(uids)) await this.moveOrThrow(client, set, destination);
+      } finally {
+        lock.release();
+      }
     } catch (error) {
       throw toImapError(error, folder);
+    } finally {
+      await client.logout().catch(() => {});
     }
   }
 
@@ -774,19 +783,21 @@ export class ImapService {
     flags: string[],
     action: "add" | "remove",
   ): Promise<void> {
+    const client = this.createClient();
     try {
-      await this.pool.write(folder, async (client) => {
-        const lock = await client.getMailboxLock(folder);
-        try {
-          for (const set of uidSets(uids)) {
-            await this.storeFlags(client, folder, set, flags, action);
-          }
-        } finally {
-          lock.release();
+      await client.connect();
+      const lock = await client.getMailboxLock(folder);
+      try {
+        for (const set of uidSets(uids)) {
+          await this.storeFlags(client, folder, set, flags, action);
         }
-      });
+      } finally {
+        lock.release();
+      }
     } catch (error) {
       throw toImapError(error, folder);
+    } finally {
+      await client.logout().catch(() => {});
     }
   }
 
@@ -821,51 +832,57 @@ export class ImapService {
    * were, read, and the error says the move failed.
    */
   async archiveEmails(folder: string, uids: number[], archiveFolder: string): Promise<void> {
+    const client = this.createClient();
     try {
-      await this.pool.write(folder, async (client) => {
-        const lock = await client.getMailboxLock(folder);
-        try {
-          const sets = uidSets(uids);
-          for (const set of sets) await this.storeFlags(client, folder, set, ["\\Seen"], "add");
-          for (const set of sets) await this.moveOrThrow(client, set, archiveFolder);
-        } finally {
-          lock.release();
-        }
-      });
+      await client.connect();
+      const lock = await client.getMailboxLock(folder);
+      try {
+        const sets = uidSets(uids);
+        for (const set of sets) await this.storeFlags(client, folder, set, ["\\Seen"], "add");
+        for (const set of sets) await this.moveOrThrow(client, set, archiveFolder);
+      } finally {
+        lock.release();
+      }
     } catch (error) {
       if (error instanceof EmailError) throw error;
       throw toImapError(error, folder);
+    } finally {
+      await client.logout().catch(() => {});
     }
   }
 
   async deleteEmails(folder: string, uids: number[], permanent = false): Promise<void> {
     const trashFolder = permanent ? null : await this.getSpecialUseFolder("\\Trash");
+    const client = this.createClient();
     try {
-      await this.pool.write(folder, async (client) => {
-        const lock = await client.getMailboxLock(folder);
-        try {
-          const uidRange = uids.join(",");
-          if (permanent) {
-            await client.messageDelete(uidRange, { uid: true });
-          } else {
-            await this.moveOrThrow(client, uidRange, trashFolder!);
-          }
-        } finally {
-          lock.release();
+      await client.connect();
+      const lock = await client.getMailboxLock(folder);
+      try {
+        const uidRange = uids.join(",");
+        if (permanent) {
+          await client.messageDelete(uidRange, { uid: true });
+        } else {
+          await this.moveOrThrow(client, uidRange, trashFolder!);
         }
-      });
+      } finally {
+        lock.release();
+      }
     } catch (error) {
       throw toImapError(error, folder);
+    } finally {
+      await client.logout().catch(() => {});
     }
   }
 
   async createFolder(path: string): Promise<void> {
+    const client = this.createClient();
     try {
-      await this.pool.fresh(async (client) => {
-        await client.mailboxCreate(path);
-      });
+      await client.connect();
+      await client.mailboxCreate(path);
     } catch (error) {
       throw toImapError(error, path);
+    } finally {
+      await client.logout().catch(() => {});
     }
   }
 
@@ -879,39 +896,43 @@ export class ImapService {
     // A server may refuse this while another session has the folder open
     // (RFC 2180 §3), so none of the kept connections may be that session.
     this.pool.closeIdle();
+    const client = this.createClient();
     try {
-      return await this.pool.fresh(async (client) => {
-        const result = await client.mailboxRename(path, newPath);
-        // A rename can move the Sent/Drafts/Trash folder this service resolves
-        // special-use flags to, and the cache lives for the process lifetime, so
-        // every entry is dropped rather than guessing which one was affected —
-        // re-resolving costs one LIST, a stale entry costs a failed append.
-        this.specialUseCache.clear();
-        return {
-          path: result?.path ?? path,
-          newPath: result?.newPath ?? newPath,
-        };
-      });
+      await client.connect();
+      const result = await client.mailboxRename(path, newPath);
+      // A rename can move the Sent/Drafts/Trash folder this service resolves
+      // special-use flags to, and the cache lives for the process lifetime, so
+      // every entry is dropped rather than guessing which one was affected —
+      // re-resolving costs one LIST, a stale entry costs a failed append.
+      this.specialUseCache.clear();
+      return {
+        path: result?.path ?? path,
+        newPath: result?.newPath ?? newPath,
+      };
     } catch (error) {
       throw toImapError(error, path);
+    } finally {
+      await client.logout().catch(() => {});
     }
   }
 
   async deleteFolder(path: string): Promise<void> {
     // As in renameFolder: no kept connection may have the folder open.
     this.pool.closeIdle();
+    const client = this.createClient();
     try {
-      await this.pool.fresh(async (client) => {
-        await client.mailboxDelete(path);
-        // The deleted folder may be the Sent/Drafts/Trash mailbox this service
-        // resolved a special-use flag to, and that cache lives for the process
-        // lifetime. Every entry is dropped rather than guessing which one was
-        // affected — re-resolving costs one LIST, a stale entry costs an append
-        // to a folder that no longer exists.
-        this.specialUseCache.clear();
-      });
+      await client.connect();
+      await client.mailboxDelete(path);
+      // The deleted folder may be the Sent/Drafts/Trash mailbox this service
+      // resolved a special-use flag to, and that cache lives for the process
+      // lifetime. Every entry is dropped rather than guessing which one was
+      // affected — re-resolving costs one LIST, a stale entry costs an append
+      // to a folder that no longer exists.
+      this.specialUseCache.clear();
     } catch (error) {
       throw toImapError(error, path);
+    } finally {
+      await client.logout().catch(() => {});
     }
   }
 
@@ -1050,14 +1071,16 @@ export class ImapService {
     rawSource: Buffer,
     flags: string[],
   ): Promise<{ uid: number }> {
+    const client = this.createClient();
     try {
-      return await this.pool.fresh(async (client) => {
-        const result = await (client as any).append(folder, rawSource, flags);
-        // ImapFlow returns { uid } when UIDPLUS is supported, false otherwise
-        return { uid: result && typeof result === "object" && "uid" in result ? result.uid : 0 };
-      });
+      await client.connect();
+      const result = await (client as any).append(folder, rawSource, flags);
+      // ImapFlow returns { uid } when UIDPLUS is supported, false otherwise
+      return { uid: result && typeof result === "object" && "uid" in result ? result.uid : 0 };
     } catch (error) {
       throw toImapError(error, folder);
+    } finally {
+      await client.logout().catch(() => {});
     }
   }
 
@@ -1139,72 +1162,74 @@ export class ImapService {
     flags: string[],
     messageId: string,
   ): Promise<DraftReplacement> {
+    const client = this.createClient();
     try {
-      return await this.pool.write(folder, async (client) => {
-        const lock = await client.getMailboxLock(folder);
-        try {
-          // The folder as selected, after imapflow's normalisation (namespace
-          // prefix, INBOX case), so REPLACE targets the mailbox the lock opened.
-          const selected = (client.mailbox || undefined)?.path || folder;
-          // It goes out as an atom. A name that needs modified UTF-7 (non-ASCII,
-          // or an `&`) would need imapflow's encodePath, an internal module, so
-          // it takes the non-atomic path instead, which is still correct.
-          if (client.capabilities.has("REPLACE") && /^[\x20-\x25\x27-\x7e]+$/.test(selected)) {
-            const replacedUid = await uidReplace(
-              client,
-              uid,
-              selected,
-              raw,
-              storableFlags(client, flags),
-            );
-            return {
-              uid: replacedUid ?? (await findByMessageId(client, messageId, uid)),
-              previousRemoved: true,
-              atomic: true,
-            };
-          }
-
-          const appended = await client.append(folder, raw, flags);
-          if (!appended) {
-            throw new EmailError(
-              `Could not save the new version of draft ${uid} to ${folder}: the server refused the APPEND. The draft is unchanged.`,
-              ErrorCode.OPERATION_FAILED,
-            );
-          }
-
-          // From here the new version is safe on the server. Nothing below may
-          // throw: an error would read as "nothing was saved" and invite a
-          // retry, adding a third copy. What goes wrong is reported instead.
-          const newUid =
-            appended.uid ?? (await findByMessageId(client, messageId, uid).catch(() => null));
-
-          let previousRemoved = false;
-          try {
-            if (await canExpungeOnly(client, uid)) {
-              await client.messageDelete(String(uid), { uid: true });
-              // imapflow's delete resolves true even when the \Deleted STORE
-              // before the EXPUNGE was refused, so look rather than trust it.
-              const remaining = await client.search({ uid: String(uid) }, { uid: true });
-              previousRemoved = Array.isArray(remaining) && !remaining.includes(uid);
-            } else {
-              console.error(
-                `[email-mcp] Saved the new draft, but left UID ${uid} in ${folder}: without UIDPLUS the expunge would also remove other messages already marked \\Deleted there`,
-              );
-            }
-          } catch (deleteError) {
-            console.error(
-              `[email-mcp] Saved the new draft, but could not remove UID ${uid}:`,
-              deleteError,
-            );
-          }
-          return { uid: newUid, previousRemoved, atomic: false };
-        } finally {
-          lock.release();
+      await client.connect();
+      const lock = await client.getMailboxLock(folder);
+      try {
+        // The folder as selected, after imapflow's normalisation (namespace
+        // prefix, INBOX case), so REPLACE targets the mailbox the lock opened.
+        const selected = (client.mailbox || undefined)?.path || folder;
+        // It goes out as an atom. A name that needs modified UTF-7 (non-ASCII,
+        // or an `&`) would need imapflow's encodePath, an internal module, so
+        // it takes the non-atomic path instead, which is still correct.
+        if (client.capabilities.has("REPLACE") && /^[\x20-\x25\x27-\x7e]+$/.test(selected)) {
+          const replacedUid = await uidReplace(
+            client,
+            uid,
+            selected,
+            raw,
+            storableFlags(client, flags),
+          );
+          return {
+            uid: replacedUid ?? (await findByMessageId(client, messageId, uid)),
+            previousRemoved: true,
+            atomic: true,
+          };
         }
-      });
+
+        const appended = await client.append(folder, raw, flags);
+        if (!appended) {
+          throw new EmailError(
+            `Could not save the new version of draft ${uid} to ${folder}: the server refused the APPEND. The draft is unchanged.`,
+            ErrorCode.OPERATION_FAILED,
+          );
+        }
+
+        // From here the new version is safe on the server. Nothing below may
+        // throw: an error would read as "nothing was saved" and invite a
+        // retry, adding a third copy. What goes wrong is reported instead.
+        const newUid =
+          appended.uid ?? (await findByMessageId(client, messageId, uid).catch(() => null));
+
+        let previousRemoved = false;
+        try {
+          if (await canExpungeOnly(client, uid)) {
+            await client.messageDelete(String(uid), { uid: true });
+            // imapflow's delete resolves true even when the \Deleted STORE
+            // before the EXPUNGE was refused, so look rather than trust it.
+            const remaining = await client.search({ uid: String(uid) }, { uid: true });
+            previousRemoved = Array.isArray(remaining) && !remaining.includes(uid);
+          } else {
+            console.error(
+              `[email-mcp] Saved the new draft, but left UID ${uid} in ${folder}: without UIDPLUS the expunge would also remove other messages already marked \\Deleted there`,
+            );
+          }
+        } catch (deleteError) {
+          console.error(
+            `[email-mcp] Saved the new draft, but could not remove UID ${uid}:`,
+            deleteError,
+          );
+        }
+        return { uid: newUid, previousRemoved, atomic: false };
+      } finally {
+        lock.release();
+      }
     } catch (error) {
       if (error instanceof EmailError) throw error;
       throw toImapError(error, folder);
+    } finally {
+      await client.logout().catch(() => {});
     }
   }
 
@@ -1280,6 +1305,15 @@ function compareSummaries(
       return direction * (aVal - bVal);
     }
   }
+}
+
+/**
+ * Whether a FETCH response is the server announcing another client's flag
+ * change (RFC 3501 §7.4.2) rather than answering ours. imapflow hands over
+ * both, but an answer to a UID FETCH always carries the UID.
+ */
+function isFlagUpdate(msg: { uid?: number }): boolean {
+  return msg.uid === undefined;
 }
 
 function hasAttachmentParts(bodyStructure: any): boolean {

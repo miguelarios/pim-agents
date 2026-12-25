@@ -37,6 +37,7 @@ vi.mock("imapflow", () => ({
     logout: mockLogout,
     on: vi.fn(),
     close: vi.fn(),
+    usable: true,
     mailboxOpen: vi.fn().mockResolvedValue({ path: "INBOX" }),
     getMailboxLock: mockGetMailboxLock.mockResolvedValue({
       release: vi.fn(),
@@ -130,6 +131,18 @@ describe("ImapService", () => {
       expect(mockLogout).toHaveBeenCalledTimes(2);
     });
 
+    it("leaves writes on a connection of their own, logged out afterwards", async () => {
+      mockList.mockResolvedValue([]);
+      mockMessageFlagsAdd.mockResolvedValue(true);
+      await service.listFolders();
+      expect(mockLogout).not.toHaveBeenCalled();
+      await service.markEmails("INBOX", [1], ["\\Seen"], "add");
+      expect(mockConnect).toHaveBeenCalledTimes(2);
+      expect(mockLogout).toHaveBeenCalledTimes(1);
+      await service.listFolders();
+      expect(mockConnect).toHaveBeenCalledTimes(2);
+    });
+
     it("falls back to the default when it cannot be read", async () => {
       vi.stubEnv("IMAP_POOL_SIZE", "lots");
       mockList.mockResolvedValue([]);
@@ -178,6 +191,20 @@ describe("ImapService", () => {
   });
 
   describe("searchEmails", () => {
+    it("skips another client's flag change arriving among the results", async () => {
+      mockSearch.mockResolvedValueOnce([101]);
+      mockFetch.mockReturnValueOnce(
+        (async function* () {
+          // As imapflow passes on `* 7 FETCH (FLAGS (\\Seen))`: no UID.
+          yield { seq: 7, flags: new Set(["\\Seen"]) };
+          yield { uid: 101, envelope: { subject: "First" }, flags: new Set() };
+        })(),
+      );
+
+      const results = await service.searchEmails("INBOX");
+      expect(results.map((r) => r.uid)).toEqual([101]);
+    });
+
     it("searches emails and returns summaries", async () => {
       mockSearch.mockResolvedValueOnce([101, 102]);
 
@@ -1688,6 +1715,19 @@ describe("ImapService", () => {
       mockFetchOne.mockReset();
       mockFetch.mockReset();
       mockSearch.mockReset();
+    });
+
+    it("skips another client's flag change arriving among the results", async () => {
+      const envelope = envelopeFor("<root@test.com>", "2026-03-01T10:00:00Z");
+      mockFetchOne.mockResolvedValueOnce({ uid: 3, envelope });
+      mockSearch.mockResolvedValue([3]);
+      streamMessages([
+        { seq: 9, flags: new Set(["\\Seen"]) },
+        { uid: 3, envelope, flags: new Set() },
+      ]);
+
+      const result = await service.fetchThread("INBOX", 3, ["INBOX"]);
+      expect(result.messages.map((m) => m.uid)).toEqual([3]);
     });
 
     it("walks References: searches for the root id and everything citing it", async () => {
