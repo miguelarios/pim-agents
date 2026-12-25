@@ -1,5 +1,45 @@
 let warnedPimTimezone = false;
 
+const DATE_FIELDS = { year: "numeric", month: "2-digit", day: "2-digit" } as const;
+const TIME_FIELDS = {
+  ...DATE_FIELDS,
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+} as const;
+
+/** Zones each `formatterFor` keeps. A server mostly works in one. */
+const MAX_ZONES = 16;
+
+/**
+ * `Intl.DateTimeFormat` with these options, by zone, keeping the ones it
+ * built: building one costs about a hundred times what using it does, and
+ * listing a year of events formats thousands of times (#211). The zone can
+ * come from a caller, so the store is bounded. Once full, further zones are
+ * built per use; evicting instead would churn formatters old enough that V8
+ * rarely collects them, and their memory is outside its heap (cycling through
+ * every zone reached 700 MB). A zone Intl rejects throws every time and is
+ * never stored.
+ */
+function formatterFor(
+  options: Intl.DateTimeFormatOptions,
+): (timeZone: string) => Intl.DateTimeFormat {
+  const built = new Map<string, Intl.DateTimeFormat>();
+  return (timeZone) => {
+    let formatter = built.get(timeZone);
+    if (!formatter) {
+      formatter = new Intl.DateTimeFormat("en-US", { ...options, timeZone });
+      if (built.size < MAX_ZONES) built.set(timeZone, formatter);
+    }
+    return formatter;
+  };
+}
+
+const dateFormatter = formatterFor(DATE_FIELDS);
+const timeFormatter = formatterFor(TIME_FIELDS);
+const offsetFormatter = formatterFor({ ...TIME_FIELDS, timeZoneName: "longOffset" });
+
 /**
  * The zone the servers work in: `TZ`, the variable every container image
  * (LinuxServer's included) takes, else the host's zone. Node applies `TZ`
@@ -24,19 +64,7 @@ export function getTimezone(): string {
 
 export function formatInTimezone(isoUtcString: string, timezone: string): string {
   const date = new Date(isoUtcString);
-  const formatter = new Intl.DateTimeFormat("en-US", {
-    timeZone: timezone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-    timeZoneName: "longOffset",
-  });
-
-  const parts = formatter.formatToParts(date);
+  const parts = offsetFormatter(timezone).formatToParts(date);
   const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
 
   const year = get("year");
@@ -55,16 +83,7 @@ export function formatInTimezone(isoUtcString: string, timezone: string): string
 }
 
 function tzOffsetMs(date: Date, timeZone: string): number {
-  const dtf = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  });
+  const dtf = timeFormatter(timeZone);
   const parts: Record<string, string> = {};
   for (const p of dtf.formatToParts(date)) parts[p.type] = p.value;
   const hour = parts.hour === "24" ? 0 : Number(parts.hour);
@@ -85,12 +104,7 @@ export function getLocalDateParts(
   date: Date,
   timeZone: string,
 ): { year: number; month: number; day: number } {
-  const dtf = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  });
+  const dtf = dateFormatter(timeZone);
   const parts: Record<string, string> = {};
   for (const p of dtf.formatToParts(date)) parts[p.type] = p.value;
   return { year: Number(parts.year), month: Number(parts.month), day: Number(parts.day) };
@@ -145,7 +159,7 @@ export function parseTimestamp(timestamp: string): ParsedTimestamp {
 /** `timeZone` if Intl knows it, else "UTC". */
 export function usableTimezone(timeZone: string): string {
   try {
-    new Intl.DateTimeFormat("en-US", { timeZone });
+    dateFormatter(timeZone);
     return timeZone;
   } catch {
     return "UTC";
