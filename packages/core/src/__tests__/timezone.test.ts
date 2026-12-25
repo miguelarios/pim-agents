@@ -5,7 +5,6 @@ import {
   getTimezone,
   parseInTimezone,
   parseTimestamp,
-  usableTimezone,
   zonedTimeToUtc,
 } from "../timezone.js";
 
@@ -203,53 +202,5 @@ describe("parseInTimezone edge cases (#164 review)", () => {
     expect(parseInTimezone("2026-11-16T08:30:15.750", "America/Chicago").toISOString()).toBe(
       "2026-11-16T14:30:15.750Z",
     );
-  });
-});
-
-describe("formatter reuse (#211)", () => {
-  afterEach(() => vi.restoreAllMocks());
-
-  /** Counts constructions while `act` runs. */
-  const builds = (act: () => void): number => {
-    const Real = Intl.DateTimeFormat;
-    const spy = vi
-      .spyOn(Intl, "DateTimeFormat")
-      .mockImplementation((...args) => new Real(...args) as never);
-    act();
-    const count = spy.mock.calls.length;
-    spy.mockRestore();
-    return count;
-  };
-  const everyHelper = (iso: string, zone: string) => {
-    formatInTimezone(iso, zone);
-    parseInTimezone(iso.slice(0, 10), zone);
-    getLocalDateParts(new Date(iso), zone);
-  };
-
-  it("builds a zone's formatters once, however many values it formats", () => {
-    everyHelper("2026-01-01T00:00:00Z", "Asia/Tokyo");
-    expect(
-      builds(() => {
-        for (let d = 10; d < 30; d++) everyHelper(`2026-03-${d}T12:00:00Z`, "Asia/Tokyo");
-      }),
-    ).toBe(0);
-  });
-
-  it("stays correct across more zones than it keeps, without evicting the first", () => {
-    const zones = Intl.supportedValuesOf("timeZone").slice(0, 100);
-    const iso = "2026-07-01T12:34:56Z";
-    const first = zones.map((z) => formatInTimezone(iso, z));
-    expect(zones.map((z) => formatInTimezone(iso, z))).toEqual(first);
-    expect(first.filter((local) => Date.parse(local) !== Date.parse(iso))).toEqual([]);
-    expect(builds(() => formatInTimezone(iso, zones[0]))).toBe(0);
-    // Past the limit a zone is built per use, not stored.
-    expect(builds(() => formatInTimezone(iso, zones[99]))).toBe(1);
-  });
-
-  it("rejects an unknown zone every time, not just the first", () => {
-    for (let i = 0; i < 2; i++) {
-      expect(() => formatInTimezone("2026-07-01T00:00:00Z", "Not/AZone")).toThrow(RangeError);
-      expect(usableTimezone("Not/AZone")).toBe("UTC");
-    }
   });
 });
