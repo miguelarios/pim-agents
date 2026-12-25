@@ -241,11 +241,15 @@ function laterStart(event: ICAL.Event, rangeStart: ICAL.Time): ICAL.Time | undef
   // ical.js expands a zone's rules about five years ahead and again past that;
   // staying within two years leaves that to happen as it would from DTSTART.
   let latest = Math.min(rangeStart.toUnixTime() / 86_400, Date.now() / DAY_MS + 730) - 7;
-  // ical.js moves past at most one EXDATE per occurrence. Start where it would
-  // have passed every earlier one, or else before the EXDATE.
+  // ical.js moves past at most one EXDATE per occurrence, so a cluster keeps it
+  // busy for some cycles. `passed` is the day by which it is done with each one.
+  // Start where every earlier one is done with, or else before the EXDATE.
   const excluded = exdates.map(dayNumber).sort((a, b) => a - b);
-  for (let i = excluded.length - 1; i >= 0; i--) {
-    if (excluded[i] < latest - (i + 4) * cycle) break;
+  const passed: number[] = [];
+  for (const day of excluded) {
+    passed.push(Math.max(passed.at(-1) ?? day + 2, day + 2) + cycle);
+  }
+  for (let i = excluded.length - 1; i >= 0 && passed[i] >= latest; i--) {
     latest = Math.min(latest, excluded[i] - 3);
   }
 

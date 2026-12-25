@@ -301,6 +301,15 @@ describe("parseIcsEvents — a series that started long before the range (#229)"
     },
   );
 
+  it("skips the past of a series with a cancelled day every ten weeks", () => {
+    const cancelled = Array.from({ length: 53 }, (_, i) =>
+      new Date(Date.UTC(2016, 2, 14 + 70 * i)).toISOString().slice(0, 10).replaceAll("-", ""),
+    );
+    const actual = list("FREQ=DAILY", exdates(...cancelled));
+    expect(actual.events).toEqual(list(counted("FREQ=DAILY"), exdates(...cancelled)).events);
+    expect(actual.steps).toBeLessThan(200);
+  });
+
   it("ends a series at its UNTIL, before or inside the range", () => {
     expect(list("FREQ=DAILY;UNTIL=20250101T000000Z")).toEqual({ events: [], steps: 1 });
     const ending = list("FREQ=DAILY;UNTIL=20260307T073000Z").events;
