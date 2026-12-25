@@ -92,6 +92,13 @@ export function duplicateContactError(uid: string, labels: string[]): ContactErr
 /** Shared by the service guard and the tool's fast-fail, so the two cannot drift. */
 export const FULL_NAME_REQUIRED = "fullName cannot be cleared: FN is required on every vCard";
 
+/**
+ * The most cards {@link CardDavService.fetchNamed} asks for. When it finds one
+ * missing, its answer is thrown away and the whole book read after all, so this
+ * bounds what a failed attempt can cost.
+ */
+const MAX_NAMED = 100;
+
 /** One vCard read from a transfer's source book. */
 interface TransferSource {
   url: string;
@@ -1048,9 +1055,57 @@ export class CardDavService implements ContactsBackend {
   }
 
   /**
-   * Validates a transfer and reads the source book once.
+   * Reads the named cards in one multiget, at `<book>/<uid>.vcf`: where
+   * `createContact` and most clients store a card. All or nothing: unless every
+   * URL holds the card with exactly that UID, the answer is `undefined` and the
+   * caller reads the whole book, the only way to find a card stored under
+   * another name and to tell it from one that does not exist.
    *
-   * One `fetchVCards` for the whole batch rather than one per contact: the
+   * If two cards in the book share a UID, the one at this URL is returned and
+   * the other goes unnoticed. RFC 6352 §5.1 forbids that state.
+   */
+  async fetchNamed(addressBookUrl: string, uids: string[]): Promise<BookEntry[] | undefined> {
+    const wanted = [...new Set(uids)];
+    if (wanted.length === 0) return [];
+    if (!this.serverSearch || wanted.length > MAX_NAMED || !URL.canParse(addressBookUrl)) {
+      return undefined;
+    }
+    // Only characters that a URL never encodes: any other UID could be spelled
+    // differently in the server's answer, or name something outside the book.
+    if (!wanted.every((uid) => /^[A-Za-z0-9_.-]+$/.test(uid))) return undefined;
+    const { origin, pathname } = new URL(addressBookUrl);
+    const base = `${origin}${pathname.replace(/\/*$/, "/")}`;
+
+    const client = await this.ensureConnected();
+    let vcards: Awaited<ReturnType<DAVClient["fetchVCards"]>>;
+    try {
+      vcards = await client.fetchVCards({
+        addressBook: { url: addressBookUrl } as any,
+        objectUrls: wanted.map((uid) => `${base}${uid}.vcf`),
+      });
+    } catch (error) {
+      // tsdav throws when any one card is not there, and when the server refuses
+      // the request. Without a connection, reading the book would fail as well.
+      if (error instanceof Error && /^(Collection query|VCard fetch) failed/.test(error.message)) {
+        return undefined;
+      }
+      throw toPimError(error instanceof Error ? error : new Error(String(error)));
+    }
+    const byUid = new Map<string, BookEntry>();
+    for (const { url, etag, data } of vcards) {
+      if (!data) continue;
+      const contact = applyDetailLevel(parseVCard(data), "summary");
+      byUid.set(contact.uid, { contact, located: { bookUrl: addressBookUrl, url, etag, data } });
+    }
+    const found = wanted.flatMap((uid) => byUid.get(uid) ?? []);
+    return found.length === wanted.length ? found : undefined;
+  }
+
+  /**
+   * Validates a transfer and reads its source cards once: the named ones, or
+   * the whole book when {@link fetchNamed} cannot find them all.
+   *
+   * One read for the whole batch rather than one per contact: the
    * per-contact lookup path scans every vCard in the book, so a ten-contact
    * move would otherwise re-read the entire book ten times.
    */
@@ -1071,7 +1126,10 @@ export class CardDavService implements ContactsBackend {
 
     const client = await this.ensureConnected();
     try {
-      const vcards = await client.fetchVCards({ addressBook: { url: fromUrl } as any });
+      const named = await this.fetchNamed(fromUrl, uids);
+      const vcards =
+        named?.map((entry) => entry.located) ??
+        (await client.fetchVCards({ addressBook: { url: fromUrl } as any }));
       const byUid = new Map<string, TransferSource>();
       for (const vcard of vcards) {
         if (!vcard.data) continue;

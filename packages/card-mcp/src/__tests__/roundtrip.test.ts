@@ -38,6 +38,7 @@ function fakeService() {
       .mockResolvedValue([
         { contact: CONTACT, located: { bookUrl: "book1", url: "book1/u1.vcf", data: "" } },
       ]),
+    fetchNamed: vi.fn().mockResolvedValue(undefined),
     searchContacts: vi.fn().mockResolvedValue([CONTACT]),
     locateContact: vi.fn().mockImplementation(async (uid: string) => ({
       bookUrl: "book1",
