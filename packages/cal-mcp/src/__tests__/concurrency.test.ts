@@ -1,43 +1,45 @@
 import { describe, expect, it } from "vitest";
-import { Limiter, inOrder } from "../services/concurrency.js";
+import { mapInOrder } from "../services/concurrency.js";
 
-describe("Limiter", () => {
-  it("runs at most max tasks at a time, starting them in order", async () => {
-    const limiter = new Limiter(2);
+const later = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+describe("mapInOrder", () => {
+  it("runs at most `limit` at a time, with starts and results in order", async () => {
     const started: number[] = [];
     let running = 0;
     let peak = 0;
-    const results = await Promise.all(
-      [30, 5, 5, 5, 5].map((ms, i) =>
-        limiter.run(async () => {
-          started.push(i);
-          peak = Math.max(peak, ++running);
-          await new Promise((resolve) => setTimeout(resolve, ms));
-          running--;
-          return i;
-        }),
-      ),
-    );
+    const results = await mapInOrder([30, 5, 1, 5, 5], 2, async (ms) => {
+      const i = started.push(ms) - 1;
+      peak = Math.max(peak, ++running);
+      await later(ms);
+      running--;
+      return i;
+    });
     expect(results).toEqual([0, 1, 2, 3, 4]);
-    expect(started).toEqual([0, 1, 2, 3, 4]);
+    expect(started).toEqual([30, 5, 1, 5, 5]);
     expect(peak).toBe(2);
   });
 
-  it("frees the slot of a task that failed", async () => {
-    const limiter = new Limiter(1);
-    await expect(limiter.run(() => Promise.reject(new Error("no")))).rejects.toThrow("no");
-    expect(await limiter.run(async () => "next")).toBe("next");
-  });
-});
-
-describe("inOrder", () => {
-  it("throws the first failure in order, not in time", async () => {
-    const slow = new Promise((_, reject) => setTimeout(() => reject(new Error("first")), 10));
-    await expect(inOrder([slow, Promise.reject(new Error("second"))])).rejects.toThrow("first");
+  it("throws the first failure in order, not in time, and starts nothing after it", async () => {
+    const started: number[] = [];
+    const run = mapInOrder([0, 1, 2, 3, 4], 3, async (i) => {
+      started.push(i);
+      if (i === 1) await later(10);
+      if (i > 0) throw new Error(`${i} failed`);
+    });
+    await expect(run).rejects.toThrow("1 failed");
+    await later(5);
+    expect(started).toEqual([0, 1, 2, 3]);
   });
 
   it("does not wait for work after the first failure", async () => {
-    const never = new Promise(() => {});
-    await expect(inOrder([Promise.reject(new Error("first")), never])).rejects.toThrow("first");
+    const run = mapInOrder([0, 1], 2, (i) =>
+      i === 0 ? Promise.reject(new Error("first")) : new Promise(() => {}),
+    );
+    await expect(run).rejects.toThrow("first");
+  });
+
+  it("takes an empty list", async () => {
+    expect(await mapInOrder([], 3, async () => 1)).toEqual([]);
   });
 });

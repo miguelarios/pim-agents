@@ -397,6 +397,28 @@ describe("CalDavService", () => {
       expect(__mockClient.propfind.mock.calls[0][0].url).toBe("/caldav/unsaid/");
     });
 
+    it("does not send tsdav's supported-report-set requests, and sends the rest as is", async () => {
+      const { __mockClient } = (await import("tsdav")) as any;
+      await service.listCalendars();
+      const listingFetch: typeof fetch = __mockClient.fetchCalendars.mock.calls[0][0].fetch;
+      const sent = vi.fn().mockResolvedValue(new Response("listing"));
+      vi.stubGlobal("fetch", sent);
+      try {
+        const skipped = await listingFetch("https://dav.example/a/", {
+          method: "PROPFIND",
+          body: "<d:prop><d:supported-report-set/></d:prop>",
+        });
+        expect([skipped.ok, await skipped.text()]).toEqual([true, ""]);
+        expect(sent).not.toHaveBeenCalled();
+
+        const init = { method: "PROPFIND", body: "<d:prop><d:displayname/></d:prop>" };
+        expect(await (await listingFetch("https://dav.example/", init)).text()).toBe("listing");
+        expect(sent).toHaveBeenCalledWith("https://dav.example/", init);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
     it("defaults readOnly: false when propfind returns no privilege info", async () => {
       const { __mockClient } = (await import("tsdav")) as any;
       __mockClient.propfind.mockResolvedValue([]);
@@ -1756,7 +1778,7 @@ describe("CalDavService", () => {
       parseIcsEvents.mockReset().mockReturnValue([]);
     });
 
-    it("keeps each call to 6 requests per account, over one login and one listing", async () => {
+    it("reads 3 calendars at a time, over one login and one listing per account", async () => {
       const { __mockClient } = (await import("tsdav")) as any;
       let running = 0;
       let peak = 0;
@@ -1766,16 +1788,21 @@ describe("CalDavService", () => {
         running--;
         return [];
       });
+      await service.getFreeBusy(
+        names.flatMap((name) => [`mailbox/${name}`, `nextcloud/${name}`]),
+        ...RANGE,
+      );
+      expect(peak).toBe(3);
+      expect(__mockClient.login).toHaveBeenCalledTimes(2);
+      expect(__mockClient.fetchCalendars).toHaveBeenCalledTimes(2);
+    });
+
+    it("fails with the login's own error, after trying it once", async () => {
+      const { __mockClient } = (await import("tsdav")) as any;
+      __mockClient.login.mockRejectedValueOnce(new Error("no route"));
       const ids = names.map((name) => `mailbox/${name}`);
-      await service.getFreeBusy(ids, ...RANGE);
-      expect(peak).toBe(6);
-      await Promise.all([
-        service.getFreeBusy(ids, ...RANGE),
-        service.findFreeSlots(ids, ...RANGE, 30),
-      ]);
-      expect(peak).toBeLessThanOrEqual(12);
+      await expect(service.findFreeSlots(ids, ...RANGE, 30)).rejects.toThrow("no route");
       expect(__mockClient.login).toHaveBeenCalledTimes(1);
-      expect(__mockClient.fetchCalendars).toHaveBeenCalledTimes(1);
     });
 
     it("answers a call while an earlier one is stuck on dead connections", async () => {
@@ -1787,19 +1814,9 @@ describe("CalDavService", () => {
         30,
       );
       await later(5);
-      expect(__mockClient.fetchCalendarObjects).toHaveBeenCalledTimes(6);
+      expect(__mockClient.fetchCalendarObjects).toHaveBeenCalledTimes(3);
       __mockClient.fetchCalendarObjects.mockResolvedValue([]);
       await expect(service.findFreeSlots(["mailbox/Cal0"], ...RANGE, 30)).resolves.toHaveLength(1);
-    });
-
-    it("does not wait for a login that has been stuck for a while", async () => {
-      const { __mockClient } = (await import("tsdav")) as any;
-      const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
-      __mockClient.login.mockReturnValueOnce(new Promise(() => {}));
-      void service.findFreeSlots(["mailbox/Cal0"], ...RANGE, 30);
-      now.mockReturnValue(6_500);
-      await expect(service.findFreeSlots(["mailbox/Cal0"], ...RANGE, 30)).resolves.toHaveLength(1);
-      now.mockRestore();
     });
 
     it("returns sources and busy periods in the order asked, whichever answers first", async () => {
@@ -1840,30 +1857,8 @@ describe("CalDavService", () => {
       const ids = names.map((name) => `mailbox/${name}`);
       await expect(service.findFreeSlots(ids, ...RANGE, 30)).rejects.toThrow("Cal1 failed");
       await later(30);
-      expect(__mockClient.fetchCalendarObjects).toHaveBeenCalledTimes(6);
-    });
-
-    it("does not cache a listing that was under way when the calendars changed", async () => {
-      const { __mockClient } = (await import("tsdav")) as any;
-      let answer: (calendars: unknown[]) => void = () => {};
-      __mockClient.fetchCalendars
-        .mockReset()
-        .mockReturnValueOnce(
-          new Promise((resolve) => {
-            answer = resolve;
-          }),
-        )
-        .mockResolvedValue([{ displayName: "New", url: "https://dav.example/new/" }]);
-      const before = service.listEvents("mailbox/Old", ...RANGE);
-      await vi.waitFor(() => expect(__mockClient.fetchCalendars).toHaveBeenCalledTimes(1));
-      // Any failed write drops the listing; the one under way predates it.
-      __mockClient.deleteCalendarObject.mockRejectedValueOnce(new Error("write failed"));
-      await expect(
-        service.deleteEvent("mailbox/Old", "u", { url: "https://dav.example/old/u.ics" }),
-      ).rejects.toThrow("write failed");
-      answer([{ displayName: "Old", url: "https://dav.example/old/" }]);
-      await before;
-      expect(await service.listEvents("mailbox/New", ...RANGE)).toEqual([]);
+      // Cal0 being done let Cal3 start before Cal1 failed; nothing after that.
+      expect(__mockClient.fetchCalendarObjects.mock.calls.length).toBeLessThanOrEqual(4);
     });
   });
 

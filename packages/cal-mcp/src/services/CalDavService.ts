@@ -40,8 +40,7 @@ import type {
   ReachableCalendars,
   UnavailableProvider,
 } from "../providers/types.js";
-import { Limiter, inOrder } from "./concurrency.js";
-import { davFetch, listingFetch } from "./davFetch.js";
+import { mapInOrder } from "./concurrency.js";
 import {
   type CalendarSharing,
   SHARING_PROPFIND_BODY,
@@ -73,42 +72,15 @@ export type {
   UnavailableProvider,
 } from "../providers/types.js";
 
-/** A shared answer, or the request for it while that is still under way. */
-interface Shared<T> {
-  promise: Promise<T>;
-  /** When the request started, on `performance.now()`; undefined once answered. */
-  pendingSince?: number;
-}
-
 /**
- * How long calls join a request already under way. One that takes longer may
- * be stuck on a dead connection, which can last minutes, so a later call sends
- * its own: a retry has to be able to work.
+ * `fetch` for tsdav's `fetchCalendars`, which follows the listing with one
+ * request per calendar, all at once, for its supported reports. Nothing here
+ * reads those, so they are answered empty without asking the server.
  */
-const JOIN_WITHIN_MS = 5_000;
-
-/** `make`'s promise for `key`, shared while newly pending and once fulfilled; a failure is not kept. */
-function shared<T>(cache: Map<string, Shared<T>>, key: string, make: () => Promise<T>): Promise<T> {
-  const existing = cache.get(key);
-  if (
-    existing &&
-    (existing.pendingSince === undefined ||
-      performance.now() - existing.pendingSince < JOIN_WITHIN_MS)
-  ) {
-    return existing.promise;
-  }
-  const entry: Shared<T> = { promise: make(), pendingSince: performance.now() };
-  cache.set(key, entry);
-  entry.promise.then(
-    () => {
-      entry.pendingSince = undefined;
-    },
-    () => {
-      if (cache.get(key) === entry) cache.delete(key);
-    },
-  );
-  return entry.promise;
-}
+const withoutReportSets: typeof fetch = async (input, init) =>
+  typeof init?.body === "string" && init.body.includes("supported-report-set")
+    ? new Response(null)
+    : fetch(input, init);
 
 function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
@@ -244,11 +216,11 @@ const CALENDAR_LIST_PROJECTION = {
 } as const;
 
 /**
- * Requests in flight per account when a tool reads every calendar. As many as
- * a browser opens to one server: the providers' rate limits are not known.
- * Counted per call, so requests stuck in one call do not hold up the next.
+ * Requests in flight for one call that reads every calendar. Few, because the
+ * providers' rate limits are not known: `list_events` has always sent one per
+ * calendar at once, so this asks no more of a server than that does.
  */
-const REQUESTS_PER_ACCOUNT = 6;
+const CALENDARS_AT_ONCE = 3;
 
 /**
  * The calendar's default zone as an IANA name: RFC 7809's id property when
@@ -387,11 +359,8 @@ export function drainDebugTimings(): Array<{
 
 export class CalDavService implements IcsCalendarBackend {
   private accounts: Map<string, CalDavAccount>;
-  // Calls that arrive together share one login and one listing. Deleting an
-  // entry also keeps a listing findCalendar started, which may predate the
-  // change that made it stale, from being cached when it lands.
-  private clients: Map<string, Shared<DAVClient>> = new Map();
-  private calendarsCache: Map<string, Shared<any[]>> = new Map();
+  private clients: Map<string, DAVClient> = new Map();
+  private calendarsCache: Map<string, any[]> = new Map();
   private timezone: string;
 
   constructor(config: CalDavConfig) {
@@ -409,43 +378,40 @@ export class CalDavService implements IcsCalendarBackend {
       },
       authMethod: "Basic",
       defaultAccountType: "caldav",
-      fetch: davFetch,
     });
   }
 
-  private getClient(account: CalDavAccount): Promise<DAVClient> {
-    return shared(this.clients, account.id, async () => {
-      const client = this.createClient(account);
-      await client.login();
-      return client;
-    });
+  private async getClient(account: CalDavAccount): Promise<DAVClient> {
+    const existing = this.clients.get(account.id);
+    if (existing) return existing;
+
+    const client = this.createClient(account);
+    await client.login();
+    this.clients.set(account.id, client);
+    return client;
   }
 
   /**
-   * `work` for every calendar at once, up to REQUESTS_PER_ACCOUNT per account.
-   * Results and the error thrown are those of doing one after another.
+   * `work` for several calendars at once. Results and the error thrown are
+   * those of doing one after another.
    */
   private perCalendar<T>(
     calendarIds: string[],
     work: (calendarId: string) => Promise<T>,
   ): Promise<T[]> {
-    const limiters = new Map(
-      this.listProviders().map((id) => [id, new Limiter(REQUESTS_PER_ACCOUNT)]),
-    );
-    let failedAt = Number.POSITIVE_INFINITY;
-    return inOrder(
-      calendarIds.map(async (calendarId, i) => {
-        const { account } = this.resolveAccount(calendarId);
-        return (limiters.get(account.id) as Limiter).run(() => {
-          // Nobody would see this result, so the server is not asked for it.
-          if (i > failedAt) throw new Error("skipped after an earlier failure");
-          return work(calendarId).catch((error) => {
-            failedAt = Math.min(failedAt, i);
-            throw error;
-          });
-        });
-      }),
-    );
+    // Nothing may be cached yet: one login and listing per account, not one per calendar.
+    const ready = new Map<string, Promise<unknown>>();
+    return mapInOrder(calendarIds, CALENDARS_AT_ONCE, async (calendarId) => {
+      const { account } = this.resolveAccount(calendarId);
+      if (!ready.has(account.id)) {
+        ready.set(
+          account.id,
+          this.getClient(account).then((client) => this.fetchCalendarsFor(client, account.id)),
+        );
+      }
+      await ready.get(account.id);
+      return work(calendarId);
+    });
   }
 
   private resolveAccount(calendarId: string): {
@@ -662,14 +628,16 @@ export class CalDavService implements IcsCalendarBackend {
    * would read as free.
    */
   async listCalendars(): Promise<CalendarInfo[]> {
-    const lists = await inOrder(
-      [...this.accounts].map(async ([providerId, account]) => {
+    const lists = await mapInOrder(
+      [...this.accounts],
+      this.accounts.size,
+      async ([id, account]) => {
         try {
-          return await this.listProviderCalendars(providerId, account);
+          return await this.listProviderCalendars(id, account);
         } catch (error) {
-          throw providerError(providerId, error);
+          throw providerError(id, error);
         }
-      }),
+      },
     );
     return lists.flat();
   }
@@ -711,16 +679,12 @@ export class CalDavService implements IcsCalendarBackend {
   ): Promise<CalendarInfo[]> {
     const client = await this.getClient(account);
     const calendars = await this.fetchCalendarList(client);
-    this.calendarsCache.set(providerId, { promise: Promise.resolve(calendars) });
-    const limiter = new Limiter(REQUESTS_PER_ACCOUNT);
-    const writable = await Promise.all(
-      calendars.map((cal) => {
-        const privSet = cal.projectedProps?.currentUserPrivilegeSet;
-        if (privSet !== undefined) return this.canWrite(privSet);
-        // A server that leaves it out of the listing is asked per calendar.
-        return limiter.run(() => this.fetchPrivileges(client, cal.url));
-      }),
-    );
+    this.calendarsCache.set(providerId, calendars);
+    const writable = await mapInOrder(calendars, CALENDARS_AT_ONCE, async (cal) => {
+      const privSet = cal.projectedProps?.currentUserPrivilegeSet;
+      // A server that leaves it out of the listing is asked per calendar.
+      return privSet === undefined ? this.fetchPrivileges(client, cal.url) : this.canWrite(privSet);
+    });
     const out: CalendarInfo[] = [];
     for (const [i, cal] of calendars.entries()) {
       const displayName = displayNameOf(cal);
@@ -817,7 +781,7 @@ export class CalDavService implements IcsCalendarBackend {
     const client = await this.getClient(account);
     const calendar = await this.findCalendar(client, calendarName, account.id);
     const url = new URL((calendar as { url: string }).url, account.url).toString();
-    const response = await davFetch(url, {
+    const response = await fetch(url, {
       method,
       headers: {
         Authorization: `Basic ${Buffer.from(`${account.username}:${account.password}`).toString("base64")}`,
@@ -1197,15 +1161,19 @@ export class CalDavService implements IcsCalendarBackend {
   }
 
   /** Fetches a provider's calendars, populating the shared listing cache. */
-  private fetchCalendarsFor(client: DAVClient, providerId: string): Promise<any[]> {
-    return shared(this.calendarsCache, providerId, () => this.fetchCalendarList(client));
+  private async fetchCalendarsFor(client: DAVClient, providerId: string): Promise<any[]> {
+    const cached = this.calendarsCache.get(providerId);
+    if (cached) return cached;
+    const calendars = await this.fetchCalendarList(client);
+    this.calendarsCache.set(providerId, calendars);
+    return calendars;
   }
 
   private fetchCalendarList(client: DAVClient): Promise<any[]> {
     return client.fetchCalendars({
       props: CALENDAR_LIST_PROPS,
       projectedProps: CALENDAR_LIST_PROJECTION,
-      fetch: listingFetch(),
+      fetch: withoutReportSets,
     });
   }
 
@@ -1771,7 +1739,7 @@ export class CalDavService implements IcsCalendarBackend {
       `</C:free-busy-query>`,
     ].join("\n");
     try {
-      const response = await davFetch(new URL(calendarUrl, account.url).toString(), {
+      const response = await fetch(new URL(calendarUrl, account.url).toString(), {
         method: "REPORT",
         headers: {
           Authorization: `Basic ${Buffer.from(`${account.username}:${account.password}`).toString("base64")}`,
@@ -1783,12 +1751,10 @@ export class CalDavService implements IcsCalendarBackend {
         },
         body,
       });
-      // Read in every case: an unread reply keeps its connection from being used again.
-      const text = await response.text();
       if (!response.ok) return null;
       const contentType = response.headers.get("content-type") ?? "";
       if (!contentType.toLowerCase().includes("text/calendar")) return null;
-      return parseIcsFreeBusy(text);
+      return parseIcsFreeBusy(await response.text());
     } catch {
       return null;
     }

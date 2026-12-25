@@ -1,33 +1,25 @@
-/** Runs at most `max` tasks at a time; the rest wait their turn, first come first served. */
-export class Limiter {
-  private running = 0;
-  private readonly waiting: Array<() => void> = [];
-
-  constructor(private readonly max: number) {}
-
-  async run<T>(task: () => Promise<T>): Promise<T> {
-    if (this.running < this.max) this.running++;
-    else await new Promise<void>((resolve) => this.waiting.push(resolve));
-    try {
-      return await task();
-    } finally {
-      // The slot is handed over, not freed, so a newcomer cannot take it first.
-      const next = this.waiting.shift();
-      if (next) next();
-      else this.running--;
-    }
-  }
-}
-
 /**
- * The results of work already under way, in order. Fails with what the first
- * failure *in order* threw, as soon as everything before it is done: what a
- * loop awaiting one after another would throw, and never later.
+ * `work` for every item, at most `limit` at a time, with the results in order.
+ *
+ * An item starts once the one `limit` places before it is done, so never later
+ * than in a loop awaiting one after another. The error thrown is also that
+ * loop's: the first in order, as soon as everything before it is done. Nothing
+ * further is started then.
  */
-export async function inOrder<T>(pending: Array<Promise<T>>): Promise<T[]> {
-  // The ones after a failure are not awaited; their errors must not go unhandled.
-  for (const p of pending) p.catch(() => {});
-  const results: T[] = [];
-  for (const p of pending) results.push(await p);
+export async function mapInOrder<T, R>(
+  items: readonly T[],
+  limit: number,
+  work: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const started: Array<Promise<R>> = [];
+  const results: R[] = [];
+  for (const item of items) {
+    if (started.length >= limit) results.push(await started[results.length]);
+    const result = work(item);
+    // One started after a failure is never awaited; its error must not go unhandled.
+    result.catch(() => {});
+    started.push(result);
+  }
+  while (results.length < started.length) results.push(await started[results.length]);
   return results;
 }
