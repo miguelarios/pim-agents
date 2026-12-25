@@ -199,6 +199,9 @@ const CALENDAR_LIST_PROPS = {
 } as const;
 const CALENDAR_LIST_PROJECTION = { calendarTimezoneId: true, calendarOrder: true } as const;
 
+/** Events asked for in one multiget, so that a large import stays in answerable pieces. */
+const EVENTS_PER_READ = 50;
+
 /**
  * The calendar's default zone as an IANA name: RFC 7809's id property when
  * the server sends it, else the TZID of the VTIMEZONE in `calendar-timezone`.
@@ -1284,6 +1287,57 @@ export class CalDavService implements IcsCalendarBackend {
 
   async getEvent(calendarId: string, uid: string, occurrenceDate?: string): Promise<EventFull> {
     return (await this.readEvent(calendarId, uid, occurrenceDate)).event;
+  }
+
+  /**
+   * Reads events at their conventional URLs, many per request. What a request
+   * does not answer is read one by one through getEvent, which also finds an
+   * event stored under another name. tsdav rejects the whole answer when one
+   * URL in it is missing, so that can be the whole batch.
+   */
+  async getEvents(calendarId: string, uids: string[]): Promise<Map<string, EventFull>> {
+    const found = new Map<string, EventFull>();
+    for (let i = 0; i < uids.length; i += EVENTS_PER_READ) {
+      const batch = uids.slice(i, i + EVENTS_PER_READ);
+      try {
+        await this.readBatch(calendarId, batch, found);
+      } catch {
+        // Read one by one below.
+      }
+      for (const uid of batch) {
+        if (found.has(uid)) continue;
+        try {
+          found.set(uid, await this.getEvent(calendarId, uid));
+        } catch {
+          // Left out: the caller sees which ones are missing.
+        }
+      }
+    }
+    return found;
+  }
+
+  private async readBatch(
+    calendarId: string,
+    uids: string[],
+    found: Map<string, EventFull>,
+  ): Promise<void> {
+    const { account, calendarName } = this.resolveAccount(calendarId);
+    const client = await this.getClient(account);
+    const calendar = await this.findCalendar(client, calendarName, account.id);
+    const objectUrls = uids
+      .map((uid) => buildCanonicalHref((calendar as { url: string }).url, uid))
+      .filter((url) => url !== null);
+    const wanted = new Set(uids);
+    for (const obj of await client.fetchCalendarObjects({ calendar, objectUrls })) {
+      if (!obj.data) continue;
+      // The first of a UID, as readEvent takes: a series comes with its overrides.
+      const event = parseIcsEvents(obj.data, undefined, this.timezone).find((e) =>
+        wanted.has(e.uid),
+      );
+      if (!event) continue;
+      setCachedObject(calendarId, event.uid, { url: obj.url, etag: obj.etag });
+      found.set(event.uid, this.toEventFull(event, calendarId));
+    }
   }
 
   async getEventWithMeta(
