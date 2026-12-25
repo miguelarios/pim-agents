@@ -33,6 +33,7 @@ const mockLogout = vi.fn().mockResolvedValue(undefined);
 
 vi.mock("imapflow", () => ({
   ImapFlow: vi.fn().mockImplementation(() => ({
+    on: vi.fn(),
     connect: mockConnect,
     logout: mockLogout,
     getMailboxLock: mockGetMailboxLock.mockResolvedValue({

@@ -1,8 +1,29 @@
 import { randomUUID } from "node:crypto";
-import { type EmailConfig, EmailError, ErrorCode, toPimError } from "@miguelarios/pim-core";
+import {
+  ConnectionError,
+  type EmailConfig,
+  EmailError,
+  ErrorCode,
+  type PimError,
+  toPimError,
+} from "@miguelarios/pim-core";
 import nodemailer from "nodemailer";
-import type { Transporter } from "nodemailer";
+import type { SendMailOptions, SentMessageInfo } from "nodemailer";
 import MailComposer from "nodemailer/lib/mail-composer/index.js";
+import type { MailTimeouts } from "./imapConnection.js";
+
+/**
+ * nodemailer waits 2 minutes to connect and 10 on a silent connection.
+ *
+ * The silence limit is longer than IMAP's because a server may scan a message
+ * for a while before accepting it (RFC 5321 section 4.5.3.2.6 allows 10
+ * minutes), and giving up on a message that then goes out is worse than waiting.
+ */
+export const SMTP_TIMEOUTS: MailTimeouts = {
+  connectionTimeout: 10_000,
+  greetingTimeout: 10_000,
+  socketTimeout: 120_000,
+};
 
 /**
  * The Message-ID header of an RFC 5322 message, from its header block only
@@ -78,7 +99,10 @@ export interface ComposeOptions {
 export class SmtpService {
   readonly config: EmailConfig;
 
-  constructor(config: EmailConfig) {
+  constructor(
+    config: EmailConfig,
+    private timeouts = SMTP_TIMEOUTS,
+  ) {
     this.config = config;
   }
 
@@ -134,8 +158,19 @@ export class SmtpService {
     return effectiveName ? `"${effectiveName}" <${fromAddress}>` : fromAddress;
   }
 
-  private createTransporter(): Transporter {
-    return nodemailer.createTransport({
+  /**
+   * Sends one message on its own connection.
+   *
+   * A connection lost before DATA leaves nothing sent, so trying again is
+   * safe. After it, the server may have accepted the message without its reply
+   * arriving: that is reported as not retryable, or the caller could send it
+   * twice. nodemailer's error does not say which side of DATA it was on, but
+   * its transaction log (commands only, never the message) does.
+   */
+  private async deliver(message: SendMailOptions): Promise<SentMessageInfo> {
+    let dataSent = false;
+    const ignore = () => {};
+    const transporter = nodemailer.createTransport({
       host: this.config.smtp.host,
       port: this.config.smtp.port,
       secure: this.config.smtp.secure,
@@ -143,33 +178,55 @@ export class SmtpService {
         user: this.config.smtp.user,
         pass: this.config.smtp.pass,
       },
+      ...this.timeouts,
+      transactionLog: true,
+      logger: {
+        level: ignore,
+        trace: ignore,
+        debug: (entry: { tnx?: string }, text: string) => {
+          if (entry?.tnx === "client" && text === "DATA") dataSent = true;
+        },
+        info: ignore,
+        warn: ignore,
+        error: ignore,
+        fatal: ignore,
+      },
     });
+    try {
+      return await transporter.sendMail(message);
+    } catch (error) {
+      const failure: PimError = toPimError(
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      if (dataSent && failure instanceof ConnectionError) {
+        throw new EmailError(
+          `The connection was lost while sending, so the message may have been delivered. Check whether it arrived before sending it again. ${failure.message}`,
+          failure.code,
+        );
+      }
+      throw failure;
+    }
   }
 
   async sendEmail(options: SendEmailOptions): Promise<SendResult> {
-    const transporter = this.createTransporter();
-    try {
-      const from = this.formatFromHeader(this.resolveFromAddress());
+    const from = this.formatFromHeader(this.resolveFromAddress());
 
-      const info = await transporter.sendMail({
-        from,
-        to: options.to.join(", "),
-        cc: options.cc?.join(", "),
-        bcc: options.bcc?.join(", "),
-        subject: options.subject,
-        text: options.text,
-        html: options.html,
-        attachments: options.attachments,
-      });
+    const info = await this.deliver({
+      from,
+      to: options.to.join(", "),
+      cc: options.cc?.join(", "),
+      bcc: options.bcc?.join(", "),
+      subject: options.subject,
+      text: options.text,
+      html: options.html,
+      attachments: options.attachments,
+    });
 
-      return {
-        messageId: info.messageId,
-        accepted: info.accepted as string[],
-        rejected: info.rejected as string[],
-      };
-    } catch (error) {
-      throw toPimError(error instanceof Error ? error : new Error(String(error)));
-    }
+    return {
+      messageId: info.messageId,
+      accepted: info.accepted as string[],
+      rejected: info.rejected as string[],
+    };
   }
 
   async composeRawMessage(
@@ -217,22 +274,14 @@ export class SmtpService {
     rawSource: Buffer,
     envelope: { from: string; to: string[] },
   ): Promise<SendResult> {
-    const transporter = this.createTransporter();
-    try {
-      const info = await transporter.sendMail({
-        envelope,
-        raw: rawSource,
-      });
+    const info = await this.deliver({ envelope, raw: rawSource });
 
-      return {
-        // nodemailer does not parse a `raw` message, so info.messageId is an
-        // id it invented and never sent (#130). Report the one on the wire.
-        messageId: headerMessageId(rawSource) ?? info.messageId,
-        accepted: info.accepted as string[],
-        rejected: info.rejected as string[],
-      };
-    } catch (error) {
-      throw toPimError(error instanceof Error ? error : new Error(String(error)));
-    }
+    return {
+      // nodemailer does not parse a `raw` message, so info.messageId is an
+      // id it invented and never sent (#130). Report the one on the wire.
+      messageId: headerMessageId(rawSource) ?? info.messageId,
+      accepted: info.accepted as string[],
+      rejected: info.rejected as string[],
+    };
   }
 }
