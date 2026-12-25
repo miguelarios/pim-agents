@@ -23,7 +23,7 @@ import {
   parseIcsEvents,
   parseIcsFreeBusy,
 } from "@miguelarios/pim-core/ics";
-import { DAVClient } from "tsdav";
+import { type DAVCalendar, type DAVCalendarObject, DAVClient } from "tsdav";
 import { allDayDate } from "../localDate.js";
 import type { IcsCalendarBackend } from "../providers/CalendarBackend.js";
 import type {
@@ -109,6 +109,29 @@ function widened(start: string, end: string): { start: string; end: string } {
     start: new Date(Date.parse(start) - DAY).toISOString(),
     end: new Date(Date.parse(end) + DAY).toISOString(),
   };
+}
+
+/** Above this, listing the whole range costs about as much as naming each event. */
+const MAX_EXPANDED_SEPARATELY = 100;
+
+/**
+ * Whether one of `props` contains `text` (lower case) anywhere in a stored
+ * calendar object, without parsing it: lines are unfolded and TEXT escapes
+ * undone, as the parser does.
+ */
+function mentions(ics: string, text: string, props: string[]): boolean {
+  const name = new RegExp(`^(?:${props.join("|")})[;:]`, "i");
+  return ics
+    .replace(/\r?\n[ \t]/g, "")
+    .split("\n")
+    .some(
+      (line) =>
+        name.test(line) &&
+        line
+          .replace(/\\([\\;,nN])/g, (_, c) => (c === "n" || c === "N" ? "\n" : c))
+          .toLowerCase()
+          .includes(text),
+    );
 }
 
 /** The little an event contributes to a free/busy answer. */
@@ -1113,7 +1136,72 @@ export class CalDavService implements IcsCalendarBackend {
     return calendars;
   }
 
-  async listEvents(calendarId: string, start: string, end: string): Promise<EventSummary[]> {
+  /**
+   * The expanded objects in `range` that may mention `text` in one of `props`.
+   *
+   * Expanding is most of the cost of a listing: the server writes out every
+   * occurrence, which is slow for it and several times larger to send. So this
+   * reads the objects as stored first, and has only those with the text expanded,
+   * by the same server, so that they come back exactly as in a listing.
+   */
+  private async fetchMentioning(
+    client: DAVClient,
+    calendar: DAVCalendar,
+    range: { start: string; end: string },
+    text: string,
+    props: string[],
+  ): Promise<DAVCalendarObject[]> {
+    const time = (iso: string) => `${iso.slice(0, 19).replace(/[-:]/g, "")}Z`;
+    const stored = await client.calendarQuery({
+      url: calendar.url,
+      props: { "d:getetag": {}, "c:calendar-data": {} },
+      filters: [
+        {
+          "comp-filter": {
+            _attributes: { name: "VCALENDAR" },
+            "comp-filter": {
+              _attributes: { name: "VEVENT" },
+              "time-range": { _attributes: { start: time(range.start), end: time(range.end) } },
+            },
+          },
+        },
+      ],
+      depth: "1",
+    });
+
+    const urls: string[] = [];
+    let readable = true;
+    for (const { href, props: found } of stored) {
+      const data = found?.calendarData?._cdata ?? found?.calendarData;
+      if (!href || typeof data !== "string") readable = false;
+      else if (mentions(data, text, props)) urls.push(new URL(href, calendar.url).href);
+    }
+    if (readable && urls.length === 0) return [];
+    if (readable && urls.length <= MAX_EXPANDED_SEPARATELY) {
+      try {
+        const objects = await client.fetchCalendarObjects({
+          calendar,
+          objectUrls: urls,
+          timeRange: range,
+          expand: true,
+        });
+        // A listing has the server's order; a multiget need not keep it.
+        const position = new Map(urls.map((url, i) => [url, i]));
+        const at = (o: DAVCalendarObject) => position.get(o.url) ?? urls.length;
+        return objects.sort((a, b) => at(a) - at(b));
+      } catch {
+        // Such as an event deleted since the first request: list the range instead.
+      }
+    }
+    return client.fetchCalendarObjects({ calendar, timeRange: range, expand: true });
+  }
+
+  async listEvents(
+    calendarId: string,
+    start: string,
+    end: string,
+    mentioning?: string,
+  ): Promise<EventSummary[]> {
     const { account, calendarName } = this.resolveAccount(calendarId);
 
     try {
@@ -1121,11 +1209,10 @@ export class CalDavService implements IcsCalendarBackend {
       const calendar = await this.findCalendar(client, calendarName, account.id);
 
       const wide = widened(start, end);
-      const objects = await client.fetchCalendarObjects({
-        calendar,
-        timeRange: wide,
-        expand: true,
-      });
+      const objects =
+        mentioning === undefined
+          ? await client.fetchCalendarObjects({ calendar, timeRange: wide, expand: true })
+          : await this.fetchMentioning(client, calendar, wide, mentioning, ["SUMMARY", "LOCATION"]);
 
       const summaries: EventSummary[] = [];
       for (const obj of objects) {
@@ -1162,7 +1249,12 @@ export class CalDavService implements IcsCalendarBackend {
     }
   }
 
-  async listEventsFull(calendarId: string, start: string, end: string): Promise<EventFull[]> {
+  async listEventsFull(
+    calendarId: string,
+    start: string,
+    end: string,
+    mentioning?: string,
+  ): Promise<EventFull[]> {
     const { account, calendarName } = this.resolveAccount(calendarId);
 
     try {
@@ -1170,11 +1262,14 @@ export class CalDavService implements IcsCalendarBackend {
       const calendar = await this.findCalendar(client, calendarName, account.id);
 
       const wide = widened(start, end);
-      const objects = await client.fetchCalendarObjects({
-        calendar,
-        timeRange: wide,
-        expand: true,
-      });
+      const objects =
+        mentioning === undefined
+          ? await client.fetchCalendarObjects({ calendar, timeRange: wide, expand: true })
+          : await this.fetchMentioning(client, calendar, wide, mentioning, [
+              "SUMMARY",
+              "LOCATION",
+              "DESCRIPTION",
+            ]);
 
       const events: EventFull[] = [];
       for (const obj of objects) {

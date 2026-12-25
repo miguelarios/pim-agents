@@ -143,6 +143,7 @@ async function fetchEvents(
   start: string,
   end: string,
   detailLevel: string,
+  mentioning?: string,
 ): Promise<{ events: Array<EventSummary | EventFull>; unavailable: UnavailableProvider[] }> {
   const full = detailLevel === "full";
   let calendarIds = selectedCalendars(selection);
@@ -152,9 +153,11 @@ async function fetchEvents(
     calendarIds = reachable.calendars.map((cal) => cal.calendarId);
     unavailable = reachable.unavailable;
   }
+  const range: [start: string, end: string, mentioning?: string] =
+    mentioning === undefined ? [start, end] : [start, end, mentioning];
   const results = await Promise.all(
     calendarIds.map((id) =>
-      full ? service.listEventsFull(id, start, end) : service.listEvents(id, start, end),
+      full ? service.listEventsFull(id, ...range) : service.listEvents(id, ...range),
     ),
   );
   return { events: results.flat(), unavailable };
@@ -473,7 +476,14 @@ const TOOLS: ReadonlyArray<ToolDef<IcsCalendarBackend>> = [
         const invalid = checkRange(start, end);
         if (invalid) return invalid;
 
-        const { events, unavailable } = await fetchEvents(service, args, start, end, detailLevel);
+        const { events, unavailable } = await fetchEvents(
+          service,
+          args,
+          start,
+          end,
+          detailLevel,
+          query,
+        );
         const matched = events.filter((e) => {
           const title = e.title?.toLowerCase() ?? "";
           const location = e.location?.toLowerCase() ?? "";

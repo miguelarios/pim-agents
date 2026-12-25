@@ -46,8 +46,20 @@ export interface CalendarBackend {
   getAccountEmail(calendarId: string): string;
 
   // ── Events ────────────────────────────────────────────────────────────────
-  listEvents(calendarId: string, start: string, end: string): Promise<EventSummary[]>;
-  listEventsFull(calendarId: string, start: string, end: string): Promise<EventFull[]>;
+  // With `mentioning`, events whose title, location and description all lack that
+  // text may be left out. It only saves work: the caller still has to filter.
+  listEvents(
+    calendarId: string,
+    start: string,
+    end: string,
+    mentioning?: string,
+  ): Promise<EventSummary[]>;
+  listEventsFull(
+    calendarId: string,
+    start: string,
+    end: string,
+    mentioning?: string,
+  ): Promise<EventFull[]>;
   /** The master, or with `occurrenceDate` one occurrence as it will happen. */
   getEvent(calendarId: string, uid: string, occurrenceDate?: string): Promise<EventFull>;
   /**
