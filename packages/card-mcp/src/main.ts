@@ -35,6 +35,8 @@ export async function startServer(): Promise<void> {
   // addressbook-query filtering answers wrongly rather than not at all.
   const service = new CardDavService(loadCardDavConfig(), {
     serverSearch: process.env.CARDDAV_SERVER_SEARCH?.toLowerCase() !== "off",
+    // The same, for a server whose sync-token does not move on every change.
+    bookCache: process.env.CARDDAV_BOOK_CACHE?.toLowerCase() !== "off",
   });
 
   // PIM_MCP_TRANSPORT picks stdio or Streamable HTTP; either way the entry

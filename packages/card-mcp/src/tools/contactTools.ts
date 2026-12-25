@@ -234,10 +234,10 @@ export const CONTACT_TOOLS: ReadonlyArray<ToolDef<ContactsBackend>> = [
         const books = await booksToSearch(args.addressBook, service);
         const detailLevel = args.detailLevel ?? "summary";
         const query = args.query;
-        const all = await readAcrossBooks(books, (url) =>
+        const all = await readAcrossBooks(books, (url, listed) =>
           query
             ? service.searchContacts(url, query, { detailLevel })
-            : service.fetchContacts(url, { detailLevel }),
+            : service.fetchContacts(url, { detailLevel, listed }),
         );
         const contacts = args.includeGroups ? all : all.filter((c) => !isGroup(c));
         return structured({ contacts, count: contacts.length });
@@ -270,8 +270,8 @@ export const CONTACT_TOOLS: ReadonlyArray<ToolDef<ContactsBackend>> = [
       try {
         const books = await booksToSearch(args.addressBook, service);
         const detailLevel = args.detailLevel ?? "summary";
-        const contacts = await readAcrossBooks(books, (url) =>
-          service.fetchContacts(url, { detailLevel }),
+        const contacts = await readAcrossBooks(books, (url, listed) =>
+          service.fetchContacts(url, { detailLevel, listed }),
         );
         const matches = contacts.filter((c) => c.uid === args.uid);
         if (matches.length === 0) {

@@ -150,7 +150,10 @@ describe("contactTools detailLevel wiring", () => {
       searchContacts: vi.fn().mockResolvedValue([]),
     };
     await callTool("list_contacts", {}, fakeService);
-    expect(fetchSpy).toHaveBeenCalledWith("book1", { detailLevel: "summary" });
+    expect(fetchSpy).toHaveBeenCalledWith("book1", {
+      detailLevel: "summary",
+      listed: { url: "book1", displayName: "x" },
+    });
   });
 
   it("list_contacts respects explicit detailLevel=full", async () => {
@@ -161,7 +164,10 @@ describe("contactTools detailLevel wiring", () => {
       searchContacts: vi.fn().mockResolvedValue([]),
     };
     await callTool("list_contacts", { detailLevel: "full" }, fakeService);
-    expect(fetchSpy).toHaveBeenCalledWith("book1", { detailLevel: "full" });
+    expect(fetchSpy).toHaveBeenCalledWith("book1", {
+      detailLevel: "full",
+      listed: { url: "book1", displayName: "x" },
+    });
   });
 
   it("get_contact passes detailLevel to service", async () => {
@@ -181,7 +187,10 @@ describe("contactTools detailLevel wiring", () => {
       fetchContacts: fetchSpy,
     };
     await callTool("get_contact", { uid: "u1", detailLevel: "full" }, fakeService);
-    expect(fetchSpy).toHaveBeenCalledWith("book1", { detailLevel: "full" });
+    expect(fetchSpy).toHaveBeenCalledWith("book1", {
+      detailLevel: "full",
+      listed: { url: "book1", displayName: "x" },
+    });
   });
 });
 
@@ -306,8 +315,16 @@ describe("address book name resolution", () => {
     };
     const res = await callTool("list_contacts", {}, fakeService);
     expect(fakeService.findAddressBook).not.toHaveBeenCalled();
-    expect(fetchSpy).toHaveBeenCalledWith("book1", { detailLevel: "summary" });
-    expect(fetchSpy).toHaveBeenCalledWith("book2", { detailLevel: "summary" });
+    // Each book's listing entry goes along, so the backend can tell whether it
+    // changed without asking again.
+    expect(fetchSpy).toHaveBeenCalledWith("book1", {
+      detailLevel: "summary",
+      listed: { url: "book1", displayName: "Personal" },
+    });
+    expect(fetchSpy).toHaveBeenCalledWith("book2", {
+      detailLevel: "summary",
+      listed: { url: "book2", displayName: "" },
+    });
     expect(res.structuredContent.count).toBe(2);
     // A nameless book is tagged with its URL, so the tag is always something
     // the caller can pass straight back as `addressBook`.

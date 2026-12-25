@@ -198,7 +198,7 @@ Optional calendar env vars:
 }
 ```
 
-Optional contacts env var: `CARDDAV_SERVER_SEARCH` — set to `off` to never search with a filtered `addressbook-query` REPORT and always fetch the whole book instead. A server that rejects the REPORT is fallen back from automatically; this is for one whose filter matching is wrong.
+Optional contacts env vars: `CARDDAV_SERVER_SEARCH` — set to `off` to never search with a filtered `addressbook-query` REPORT and always fetch the whole book instead. A server that rejects the REPORT is fallen back from automatically; this is for one whose filter matching is wrong. `CARDDAV_BOOK_CACHE` — set to `off` to reread a whole address book on every call that needs it, rather than only when the server says it changed. This is for a server whose sync-token does not change with every edit.
 
 ### Settings shared by all three
 

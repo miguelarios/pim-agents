@@ -39,6 +39,8 @@ export const ADDRESS_BOOK_PROP = {
 export interface BookRef {
   url: string;
   label: string;
+  /** The book's listing entry, when this call listed the account's books. */
+  listed?: AddressBook;
 }
 
 /**
@@ -58,17 +60,20 @@ export async function booksToSearch(
   if (books.length === 0) {
     throw new ContactError("No address books found", ErrorCode.ADDRESSBOOK_NOT_FOUND);
   }
-  return toBookRefs(books);
+  return toBookRefs(books).map((ref, i) => ({ ...ref, listed: books[i] }));
 }
 
 /** Reads every book concurrently and tags each contact with its book's label. */
 export async function readAcrossBooks(
   books: BookRef[],
-  read: (url: string) => Promise<Contact[]>,
+  read: (url: string, listed?: AddressBook) => Promise<Contact[]>,
 ): Promise<Array<Contact & { addressBook: string }>> {
   const perBook = await Promise.all(
     books.map(async (book) =>
-      (await read(book.url)).map((contact) => ({ ...contact, addressBook: book.label })),
+      (await read(book.url, book.listed)).map((contact) => ({
+        ...contact,
+        addressBook: book.label,
+      })),
     ),
   );
   return perBook.flat();

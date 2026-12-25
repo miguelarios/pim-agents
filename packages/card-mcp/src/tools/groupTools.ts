@@ -23,6 +23,7 @@ import {
 } from "@miguelarios/pim-core/mcp";
 import type { ContactsBackend } from "../providers/ContactsBackend.js";
 import type { LocatedContact } from "../providers/types.js";
+import { duplicateContactError } from "../services/CardDavService.js";
 import { pickPreferred } from "../services/preferred.js";
 import {
   ADDRESS_BOOK_PROP,
@@ -93,6 +94,44 @@ async function loadGroupWithBook(
 }
 
 /**
+ * Finds a group for reading. Unlike {@link loadGroupWithBook}, which a write
+ * uses for the stored card, this reads every searched book whole and looks in
+ * what comes back: the backend can answer a whole book it already holds, where
+ * locating a UID always takes a query per book.
+ */
+async function readGroupWithBook(
+  uid: string,
+  explicit: string | undefined,
+  service: ContactsBackend,
+): Promise<{ label: string; group: Contact; book: Contact[] }> {
+  const books = await booksToSearch(explicit, service);
+  const hits = (
+    await Promise.all(
+      books.map(async ({ url, label, listed }) => {
+        const book = await service.fetchContacts(url, { detailLevel: "summary", listed });
+        const group = book.find((c) => c.uid === uid);
+        return group ? [{ label, group, book }] : [];
+      }),
+    )
+  ).flat();
+  if (hits.length > 1) {
+    throw duplicateContactError(
+      uid,
+      hits.map((h) => h.label),
+    );
+  }
+  if (hits.length === 0) {
+    throw new ContactError(
+      books.length > 1 ? `Contact ${uid} not found in any address book` : `Group ${uid} not found`,
+      ErrorCode.CONTACT_NOT_FOUND,
+      uid,
+    );
+  }
+  assertIsGroup(uid, hits[0].group);
+  return hits[0];
+}
+
+/**
  * Loads just the group card. When `locateBookFor` already found it (several
  * books, none named) no book is fetched at all; otherwise the book is read
  * once, the same as {@link loadGroupWithBook}.
@@ -150,8 +189,8 @@ export const GROUP_TOOLS: ReadonlyArray<ToolDef<ContactsBackend>> = [
     handler: async (args: ListArgs, service) => {
       try {
         const books = await booksToSearch(args.addressBook, service);
-        const contacts = await readAcrossBooks(books, (url) =>
-          service.fetchContacts(url, { detailLevel: "summary" }),
+        const contacts = await readAcrossBooks(books, (url, listed) =>
+          service.fetchContacts(url, { detailLevel: "summary", listed }),
         );
         const groups = contacts.filter(isGroup).map((g) => ({
           uid: g.uid,
@@ -187,7 +226,7 @@ export const GROUP_TOOLS: ReadonlyArray<ToolDef<ContactsBackend>> = [
     outputSchema: groupDetailSchema,
     handler: async (args: GetArgs, service) => {
       try {
-        const { label, group, book } = await loadGroupWithBook(args.uid, args.addressBook, service);
+        const { label, group, book } = await readGroupWithBook(args.uid, args.addressBook, service);
         const byUid = new Map(book.map((c) => [c.uid, c]));
         const members: Array<{ uid: string; fullName: string; email?: string }> = [];
         const missingMembers: string[] = [];

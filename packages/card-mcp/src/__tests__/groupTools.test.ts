@@ -148,24 +148,41 @@ describe("get_group", () => {
         { type: "home", value: "cara@home.io", pref: true },
       ],
     };
-    service.fetchBook.mockResolvedValueOnce(
-      [cara, group("g1", "Book Club", ["c"])].map((contact) => ({
-        contact,
-        located: { bookUrl: "/p/", url: `/p/${contact.uid}.vcf`, etag: '"e"', data: "" },
-      })),
-    );
+    service.fetchContacts.mockResolvedValueOnce([cara, group("g1", "Book Club", ["c"])]);
     const res = await callTool("get_group", { uid: "g1" }, service);
     expect(res.structuredContent.members).toEqual([
       { uid: "c", fullName: "Cara", email: "cara@home.io" },
     ]);
   });
 
-  it("reads the book once, and lists the books once", async () => {
+  it("reads each book once, and lists the books once", async () => {
     const service = fakeService();
     await callTool("get_group", { uid: "g1" }, service);
     expect(service.listAddressBooks).toHaveBeenCalledTimes(1);
-    expect(service.fetchBook).toHaveBeenCalledTimes(1);
-    expect(service.fetchContacts).not.toHaveBeenCalled();
+    expect(service.fetchContacts).toHaveBeenCalledTimes(2);
+    expect(service.fetchContacts).toHaveBeenCalledWith("/p/", {
+      detailLevel: "summary",
+      listed: { url: "/p/", displayName: "Personal" },
+    });
+    // Neither a second read of the group's book nor a lookup query per book.
+    expect(service.fetchBook).not.toHaveBeenCalled();
+    expect(service.locateContact).not.toHaveBeenCalled();
+  });
+
+  it("reads only the book it was given", async () => {
+    const service = fakeService();
+    const res = await callTool("get_group", { uid: "g2", addressBook: "Work" }, service);
+    expect(res.structuredContent.addressBook).toBe("Work");
+    expect(service.fetchContacts).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a group UID held by two books, naming both", async () => {
+    const service = fakeService();
+    service.fetchContacts.mockResolvedValue([group("g1", "Book Club", [])]);
+    const res = await callTool("get_group", { uid: "g1" }, service);
+    const error = JSON.parse(res.content[0].text);
+    expect(error.error).toBe("CONTACT_CONFLICT");
+    expect(error.message).toMatch(/pass addressBook to pick one of: Personal, Work/);
   });
 
   it("fails as CONTACT_NOT_FOUND for an unknown UID", async () => {

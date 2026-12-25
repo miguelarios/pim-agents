@@ -27,6 +27,7 @@ import type {
   LocatedContact,
   ResolveContactResult,
 } from "../providers/types.js";
+import { BookCache, type ReadCard, collectionPath } from "./bookCache.js";
 import { pickPreferred } from "./preferred.js";
 
 export type {
@@ -56,15 +57,6 @@ function slugify(displayName: string): string {
   return slug || `addressbook-${randomBytes(4).toString("hex")}`;
 }
 
-/** Normalises a URL or href to a comparable path: origin stripped, trailing slashes trimmed. */
-function collectionPath(ref: string): string {
-  try {
-    return new URL(ref, "http://placeholder.invalid").pathname.replace(/\/+$/, "");
-  } catch {
-    return ref.replace(/\/+$/, "");
-  }
-}
-
 /**
  * Wiring for the shared DAV collection response checker, so every collection
  * verb in this service keeps speaking ContactError.
@@ -91,6 +83,21 @@ export function duplicateContactError(uid: string, labels: string[]): ContactErr
 
 /** Shared by the service guard and the tool's fast-fail, so the two cannot drift. */
 export const FULL_NAME_REQUIRED = "fullName cannot be cleared: FN is required on every vCard";
+
+/**
+ * A book's change marker for the cache. A sync-token is required, because a
+ * server without one makes no promise that its ctag moves on every change. The
+ * ctag is compared along with it: either moving means the book may have changed.
+ */
+function bookVersion(book: { syncToken?: string; ctag?: string }): string | undefined {
+  return book.syncToken ? JSON.stringify([book.syncToken, book.ctag]) : undefined;
+}
+
+/** A property's text as tsdav's own listing reads it, where a bare integer parses as a number. */
+function davText(value: any): string | undefined {
+  const text = value?._cdata ?? value;
+  return typeof text === "string" || typeof text === "number" ? String(text) : undefined;
+}
 
 /** One vCard read from a transfer's source book. */
 interface TransferSource {
@@ -254,6 +261,12 @@ export interface CardDavServiceOptions {
    * filter matching is known to be wrong rather than absent.
    */
   serverSearch?: boolean;
+  /**
+   * Whether to keep whole books between calls and reread one only when the
+   * server says it changed (see {@link BookCache}). On by default; this turns
+   * it off for a server whose sync-token does not move on every change.
+   */
+  bookCache?: boolean;
 }
 
 export class CardDavService implements ContactsBackend {
@@ -266,10 +279,20 @@ export class CardDavService implements ContactsBackend {
    * without it costs one failed request, not one per search.
    */
   private serverSearch: boolean;
+  private bookCache: BookCache | undefined;
 
   constructor(config: CardDavConfig, opts: CardDavServiceOptions = {}) {
     this.config = config;
     this.serverSearch = opts.serverSearch ?? true;
+    if (opts.bookCache ?? true) {
+      this.bookCache = new BookCache({
+        version: (url) => this.readVersion(url),
+        etags: (url) => this.readEtags(url),
+        order: (url, paths) => this.readOrder(url, paths),
+        cards: (url, paths) => this.answered(() => this.readSummaries(url, paths)),
+        book: (url) => this.readSummaries(url),
+      });
+    }
   }
 
   async connect(): Promise<void> {
@@ -337,6 +360,7 @@ export class CardDavService implements ContactsBackend {
         ...(typeof book.description === "string" ? { description: book.description } : {}),
         ...(typeof book.syncToken === "string" ? { syncToken: book.syncToken } : {}),
       }));
+      this.bookCache?.keepOnly(mapped.map((book) => book.url));
       if (opts.includeCounts) {
         await Promise.all(
           mapped.map(async (book) => {
@@ -614,6 +638,7 @@ export class CardDavService implements ContactsBackend {
   async deleteAddressBook(url: string): Promise<void> {
     const client = await this.ensureConnected();
     try {
+      this.bookCache?.forget(url);
       const response = await client.deleteObject({ url });
       checkDavCollectionResponse(response, "delete", url, BOOK_DAV_CHECK);
     } catch (error) {
@@ -624,8 +649,15 @@ export class CardDavService implements ContactsBackend {
 
   async fetchContacts(
     addressBookUrl: string,
-    opts: { detailLevel?: DetailLevel } = {},
+    opts: { detailLevel?: DetailLevel; listed?: AddressBook } = {},
   ): Promise<Contact[]> {
+    if (opts.detailLevel !== "full") {
+      const version = opts.listed
+        ? bookVersion(opts.listed)
+        : this.bookCache && (await this.readVersion(addressBookUrl));
+      const contacts = version && (await this.bookCache?.contacts(addressBookUrl, version));
+      if (contacts) return contacts;
+    }
     return (await this.fetchBook(addressBookUrl, opts)).map((entry) => entry.contact);
   }
 
@@ -647,12 +679,91 @@ export class CardDavService implements ContactsBackend {
     }));
   }
 
-  /** Every card in a book, bodies included: tsdav's etag REPORT followed by a multiget. */
-  private async fetchRawVCards(addressBookUrl: string): Promise<RawVCard[]> {
+  /** Whole cards for the cache, parsed the way an uncached summary read parses them. */
+  private async readSummaries(url: string, paths?: string[]): Promise<ReadCard[]> {
+    return (await this.fetchRawVCards(url, paths)).map((v) => ({
+      url: v.url,
+      etag: v.etag,
+      contact: applyDetailLevel(parseVCard(v.data), "summary"),
+    }));
+  }
+
+  /**
+   * Runs one of the cache's own requests. A lost connection is the caller's
+   * error to report, as retrying it here would only wait twice; any other
+   * failure is undefined, so the book is read the ordinary way instead.
+   */
+  private async answered<T>(request: () => Promise<T>): Promise<T | undefined> {
+    try {
+      return await request();
+    } catch (error) {
+      const pimError = toPimError(error instanceof Error ? error : new Error(String(error)));
+      if (pimError instanceof ConnectionError) throw pimError;
+      return undefined;
+    }
+  }
+
+  private readVersion(url: string): Promise<string | undefined> {
+    return this.answered(async () => {
+      const client = await this.ensureConnected();
+      const [book] = await client.propfind({
+        url,
+        props: { "d:sync-token": {}, "cs:getctag": {} },
+        depth: "0",
+      });
+      return bookVersion({
+        syncToken: davText(book?.props?.syncToken),
+        ctag: davText(book?.props?.getctag),
+      });
+    });
+  }
+
+  /** The request tsdav's `fetchVCards` starts with, for the etags it does not return. */
+  private readEtags(url: string): Promise<Map<string, string | undefined> | undefined> {
+    return this.answered(async () => {
+      const client = await this.ensureConnected();
+      const responses = await client.addressBookQuery({
+        url,
+        props: { "d:getetag": {} },
+        depth: "1",
+      });
+      const self = collectionPath(url);
+      return new Map(
+        responses
+          .map((r) => [collectionPath(r.href ?? ""), davText(r.props?.getetag)] as const)
+          .filter(([path]) => path !== "" && path !== self),
+      );
+    });
+  }
+
+  /**
+   * A multiget answers in the server's own order, which need not be the order
+   * asked in (Nextcloud reads 100 cards at a time in database order). Asking for
+   * the same cards without bodies gives the order a full read would have.
+   */
+  private readOrder(url: string, paths: string[]): Promise<string[] | undefined> {
+    return this.answered(async () => {
+      const client = await this.ensureConnected();
+      const responses = await client.addressBookMultiGet({
+        url,
+        props: { "d:getetag": {} },
+        objectUrls: paths,
+        depth: "1",
+      });
+      return responses.map((r) => collectionPath(r.href ?? ""));
+    });
+  }
+
+  /**
+   * Cards with their bodies, by default every one in the book: tsdav's etag
+   * REPORT, which `paths` replaces, followed by a multiget.
+   */
+  private async fetchRawVCards(addressBookUrl: string, paths?: string[]): Promise<RawVCard[]> {
     const client = await this.ensureConnected();
     try {
       const vcards = await client.fetchVCards({
         addressBook: { url: addressBookUrl } as any,
+        ...(paths ? { objectUrls: paths } : {}),
       });
       return vcards.flatMap((v) => (v.data ? [{ url: v.url, etag: v.etag, data: v.data }] : []));
     } catch (error) {
@@ -726,6 +837,8 @@ export class CardDavService implements ContactsBackend {
     } catch (error) {
       if (error instanceof ContactError) throw error;
       throw toPimError(error instanceof Error ? error : new Error(String(error)));
+    } finally {
+      this.bookCache?.recheck(addressBookUrl);
     }
   }
 
@@ -773,6 +886,8 @@ export class CardDavService implements ContactsBackend {
     } catch (error) {
       if (error instanceof ContactError) throw error;
       throw toPimError(error instanceof Error ? error : new Error(String(error)));
+    } finally {
+      this.bookCache?.recheck(addressBookUrl);
     }
   }
 
@@ -795,6 +910,8 @@ export class CardDavService implements ContactsBackend {
     } catch (error) {
       if (error instanceof ContactError) throw error;
       throw toPimError(error instanceof Error ? error : new Error(String(error)));
+    } finally {
+      this.bookCache?.recheck(addressBookUrl);
     }
   }
 
@@ -996,6 +1113,8 @@ export class CardDavService implements ContactsBackend {
         failed.push({ uid, message: error instanceof Error ? error.message : String(error) });
       }
     }
+    this.bookCache?.recheck(fromUrl);
+    this.bookCache?.recheck(toUrl);
 
     return { transferred, failed };
   }
