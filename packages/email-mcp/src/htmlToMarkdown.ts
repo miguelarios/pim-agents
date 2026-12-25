@@ -239,13 +239,9 @@ export async function htmlToMarkdown(html: string): Promise<string> {
   if (urlMatches.length > 0) {
     // Filter out SSRF-risky targets (private IPs, localhost, reserved hostnames)
     // before they enter the resolve pool — they stay in the markdown as-is.
-    const urls = [...new Set(urlMatches.map((m) => m[1]))].filter((u) => !isBlockedUrl(u));
-    const resolved = await resolveUrls(urls);
-    for (const [original, final] of resolved) {
-      if (original !== final) {
-        markdown = markdown.replaceAll(original, final);
-      }
-    }
+    const linked = [...new Set(urlMatches.map((m) => m[1]))];
+    const resolved = await resolveUrls(linked.filter((u) => !isBlockedUrl(u)));
+    markdown = replaceUrls(markdown, linked, resolved);
   }
 
   // Step 5: Strip tracking params from all URLs
@@ -266,6 +262,21 @@ export async function htmlToMarkdown(html: string): Promise<string> {
   markdown = markdown.replace(/\n{3,}/g, "\n\n").trim();
 
   return markdown;
+}
+
+/**
+ * Puts each link's destination in its place, in one pass and longest link
+ * first. One link can be the start of another (`https://a.example/` and
+ * `https://a.example/t/1`): replacing them one after the other would rewrite
+ * the start of the longer one whenever the shorter one came first.
+ */
+function replaceUrls(markdown: string, linked: string[], resolved: Map<string, string>): string {
+  if (![...resolved].some(([original, final]) => original !== final)) return markdown;
+  const anyLink = [...linked]
+    .sort((a, b) => b.length - a.length)
+    .map((url) => url.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("|");
+  return markdown.replace(new RegExp(anyLink, "g"), (url) => resolved.get(url) ?? url);
 }
 
 type FetchResult =
@@ -292,7 +303,7 @@ const REMEMBER_MAX_CHARS = 4096;
  * takes seconds, and asks a link that works only once after it was used up.
  */
 class LinkMemory {
-  /** In the order the lookups finished, which is also the order they are forgotten in. */
+  /** In the order the lookups finished, which is the order they are forgotten in. */
   private known = new Map<string, { resolved: string; expires: number }>();
   /** Fetches running now, so that two calls rendering the same message share them. */
   readonly inFlight = new Map<string, Promise<FetchResult>>();
@@ -312,19 +323,15 @@ class LinkMemory {
     }
   }
 
-  /**
-   * The links among `urls` whose answer is known. They come in the order they
-   * were resolved, not the order asked: when one link is the start of another,
-   * the order they are replaced in shows in the markdown, and rereading a
-   * message should not change it.
-   */
+  /** The links among `urls` whose answer is known. */
   recall(urls: string[]): Map<string, string> {
-    const wanted = new Set(urls);
     const found = new Map<string, string>();
     const now = Date.now();
-    for (const [url, { resolved, expires }] of this.known) {
-      if (expires <= now) this.known.delete(url);
-      else if (wanted.has(url)) found.set(url, resolved);
+    for (const url of urls) {
+      const link = this.known.get(url);
+      if (!link) continue;
+      if (link.expires <= now) this.known.delete(url);
+      else found.set(url, link.resolved);
     }
     return found;
   }

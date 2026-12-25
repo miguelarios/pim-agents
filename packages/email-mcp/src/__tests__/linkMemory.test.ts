@@ -83,17 +83,29 @@ describe("remembered links", () => {
     expect(await htmlToMarkdown(TRACKED)).toBe(RESOLVED);
   });
 
-  it("applies remembered links in the order they first resolved", async () => {
-    // One link is the start of the other, so the order of replacement shows.
-    const html = link("https://a.example.com/x") + link("https://a.example.com/x/y");
-    mockFetch.mockImplementation(async (url: string) => {
-      if (url.endsWith("/x")) await new Promise((r) => setTimeout(r, 20));
-      return { url: url.replace("a.example.com", "b.example.com/z"), status: 200 };
-    });
+  it("does not let a remembered link rewrite the start of a longer one", async () => {
+    const home = link("https://click.example.com/");
+    const tracked = link("https://click.example.com/r/1");
+    mockFetch.mockImplementation(async (url: string) => ({
+      url: url.endsWith("/1") ? "https://news.example.com/1" : "https://www.example.com/",
+      status: 200,
+    }));
 
-    const first = await htmlToMarkdown(html);
-    expect(first).toContain("(https://b.example.com/z/x/y)");
-    expect(await htmlToMarkdown(html)).toBe(first);
+    expect(await htmlToMarkdown(home)).toBe("[story](https://www.example.com/)");
+    expect(await htmlToMarkdown(home + tracked)).toBe(
+      `[story](https://www.example.com/)\n\n${RESOLVED}`,
+    );
+  });
+
+  it("leaves a longer link alone when only the shorter one resolves", async () => {
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url.endsWith("/1")) throw new TypeError("fetch failed");
+      return { url: "https://www.example.com/", status: 200 };
+    });
+    const html = link("https://click.example.com/") + TRACKED;
+    expect(await htmlToMarkdown(html)).toBe(
+      "[story](https://www.example.com/)\n\n[story](https://click.example.com/r/1)",
+    );
   });
 
   it("forgets the oldest links first once there are too many", async () => {
