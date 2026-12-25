@@ -236,6 +236,17 @@ describe("ImapPool", () => {
       expect(server.logins).toBe(2);
     });
 
+    it("is still used when the server refuses another connection", async () => {
+      await readInbox();
+      server.slow.set(1, 500);
+      server.refuseLogin = true;
+      expect(await readInbox()).toBe("INBOX");
+      await vi.waitFor(() => expect(server.sockets.size).toBe(1));
+      server.slow.clear();
+      expect(await readInbox()).toBe("INBOX");
+      expect(server.logins).toBe(2);
+    });
+
     it("is given up for a new connection that is ready first", async () => {
       await readInbox();
       server.slow.set(1, 5_000);

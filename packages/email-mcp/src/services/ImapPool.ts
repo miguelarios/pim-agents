@@ -38,6 +38,8 @@ const IDLE_MS = 4 * 60_000;
 const LATE_SHARE = 1 / 3;
 /** On a local network a login is so quick that any hiccup would look late. */
 const LATE_MIN_MS = 250;
+/** How much longer a late connection gets once the one started alongside has failed. */
+const LAST_CHANCE_MS = 3_000;
 
 interface Connection {
   client: ImapFlow;
@@ -55,6 +57,19 @@ function leavesConnectionClean(error: unknown): boolean {
     error instanceof PimError ||
     typeof (error as { responseStatus?: unknown } | undefined)?.responseStatus === "string"
   );
+}
+
+/** `answer`, or false if it takes longer than `ms`. */
+async function within(answer: Promise<boolean>, ms: number): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  const tooLate = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), ms);
+  });
+  try {
+    return await Promise.race([answer, tooLate]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function logOut({ client }: Connection): Promise<void> {
@@ -120,19 +135,20 @@ export class ImapPool {
     clearTimeout(kept.idleTimer);
 
     const alive = this.refresh(kept.client, folder);
-    let timer: NodeJS.Timeout | undefined;
-    const late = new Promise<"late">((resolve) => {
-      const wait = Math.max(LATE_MIN_MS, kept.loginMs * LATE_SHARE);
-      timer = setTimeout(() => resolve("late"), wait);
-    });
-    const answer = await Promise.race([alive, late]);
-    clearTimeout(timer);
-    if (answer === true) return kept;
+    if (await within(alive, Math.max(LATE_MIN_MS, kept.loginMs * LATE_SHARE))) return kept;
 
     const spare = this.connect();
     let chosen: Connection | undefined;
     try {
-      chosen = await Promise.race([alive.then((ok) => (ok ? kept : spare.login)), spare.login]);
+      chosen = await Promise.race([
+        alive.then((ok) => (ok ? kept : spare.login)),
+        // A server that allows no further connection may still answer on the kept
+        // one, which is all a read that connects for itself would have needed.
+        spare.login.catch(async (error) => {
+          if (await within(alive, LAST_CHANCE_MS)) return kept;
+          throw error;
+        }),
+      ]);
       return chosen;
     } finally {
       if (chosen === kept) {
