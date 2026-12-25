@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ImapService } from "../services/ImapService.js";
 
@@ -2151,6 +2152,28 @@ describe("ImapService", () => {
       expect(result.contentType).toBe("application/pdf");
       expect(mockDownload).toHaveBeenCalledWith("12345", "2", {
         uid: true,
+        chunkSize: 1024 * 1024,
+      });
+    });
+
+    it.each([
+      { limit: 256 * 1024, chunkSize: 384 * 1024 },
+      { limit: 1, chunkSize: 64 * 1024 },
+      { limit: 25 * 1024 * 1024, chunkSize: 1024 * 1024 },
+    ])("sizes the chunk to a $limit byte ceiling", async ({ limit, chunkSize }) => {
+      // No size to pre-check, so only the chunk bounds how far a fetch overshoots.
+      mockFetchOne.mockResolvedValueOnce({ uid: 12345, bodyStructure: undefined });
+      mockDownload.mockResolvedValueOnce({
+        meta: { contentType: "text/csv", filename: "a.csv" },
+        content: Readable.from([Buffer.from("x")]),
+      });
+
+      await service.downloadAttachment("INBOX", 12345, "2", limit);
+
+      expect(mockDownload).toHaveBeenLastCalledWith("12345", "2", {
+        uid: true,
+        chunkSize,
+        maxBytes: limit + 1,
       });
     });
 
@@ -2222,7 +2245,11 @@ describe("ImapService", () => {
       expect(result.content?.toString()).toBe("small");
       expect(state.drained).toBe(true);
       // imapflow's own limiter stops fetching once one byte past the ceiling arrives.
-      expect(mockDownload).toHaveBeenCalledWith("12345", "2.1", { uid: true, maxBytes: 1025 });
+      expect(mockDownload).toHaveBeenCalledWith("12345", "2.1", {
+        uid: true,
+        chunkSize: 64 * 1024,
+        maxBytes: 1025,
+      });
     });
 
     it("leaves an attachment whose BODYSTRUCTURE size is over the ceiling on the server", async () => {
