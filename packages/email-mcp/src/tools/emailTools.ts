@@ -967,7 +967,8 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
     ) =>
       run(async () => {
         const format = args.format || "markdown";
-        const email = await imap.fetchEmail(args.folder || "INBOX", args.uid);
+        const folder = args.folder || "INBOX";
+        let email = await imap.fetchEmail(folder, args.uid, { inlineImages: format === "html" });
 
         if (format === "markdown") {
           try {
@@ -979,7 +980,9 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
             delete email.htmlBody;
             delete email.textBody;
           } catch {
-            // Conversion failed — fall back to returning raw bodies unchanged
+            // Conversion failed — fall back to returning raw bodies unchanged,
+            // which for the HTML means with its embedded images.
+            email = await imap.fetchEmail(folder, args.uid);
           }
         } else if (format === "text") {
           delete email.htmlBody;
@@ -1198,7 +1201,10 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
       let original: EmailFull | undefined;
       if (args.replyToUid !== undefined) {
         try {
-          original = await imap.fetchEmail(args.replyToFolder || "INBOX", args.replyToUid);
+          // The quote is sanitised, which drops embedded images.
+          original = await imap.fetchEmail(args.replyToFolder || "INBOX", args.replyToUid, {
+            inlineImages: false,
+          });
         } catch (err) {
           return toolError(err);
         }

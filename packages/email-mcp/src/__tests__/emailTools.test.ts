@@ -580,6 +580,18 @@ describe("handleEmailTool get_email format", () => {
     // Falls back — original fields preserved
     expect(body.htmlBody).toBe("<p>HTML body</p>");
     expect(body.textBody).toBe("Plain text body");
+    // The first read may have left embedded images out of the HTML.
+    expect(mockFetchEmail).toHaveBeenLastCalledWith("INBOX", 123);
+  });
+
+  it.each([
+    ["markdown", false],
+    ["text", false],
+    ["html", true],
+  ])("asks for embedded images in %s: %s", async (format, inlineImages) => {
+    await handleEmailTool("get_email", { uid: 123, format }, mockImapService, mockSmtpService);
+    expect(mockFetchEmail).toHaveBeenCalledTimes(1);
+    expect(mockFetchEmail).toHaveBeenCalledWith("INBOX", 123, { inlineImages });
   });
 });
 

@@ -12,6 +12,7 @@ import { uidSort } from "../imapSort.js";
 import { type SearchParams, buildSearchCriteria, criteriaForServer } from "../search.js";
 import { uidSets } from "../uidSet.js";
 import { toImapError } from "./imapErrors.js";
+import { REST_OF_SECTION, fetchWithoutAttachments } from "./partialSource.js";
 
 export interface EmailSummary {
   uid: number;
@@ -99,9 +100,11 @@ export interface AttachmentMeta {
 }
 
 /** The fields of an imapflow BODYSTRUCTURE node this module reads. */
-interface BodyPartNode {
+export interface BodyPartNode {
   part?: string;
   type?: string;
+  id?: string;
+  disposition?: string;
   size?: number;
   encoding?: string;
   parameters?: Record<string, string>;
@@ -187,6 +190,15 @@ export interface SearchOptions {
   sortBy?: "date" | "from" | "subject";
   sortOrder?: "asc" | "desc";
 }
+
+/**
+ * How much of a message `fetchEmail` reads up front. It covers nearly all mail
+ * without attachments, which therefore still takes a single round trip.
+ */
+export const FIRST_SLICE_BYTES = 256 * 1024;
+
+/** An image a body shows as text rather than embedding it from an attribute. */
+const IMAGE_DATA_AS_TEXT = /(?<!["'=])data:image\/\w+;base64,/;
 
 export class ImapService {
   private config: EmailConfig;
@@ -546,7 +558,31 @@ export class ImapService {
     }
   }
 
-  async fetchEmail(folder: string, uid: number): Promise<EmailFull> {
+  /** The rest of a message whose first bytes are `head`. */
+  private async fetchRemainingSource(client: ImapFlow, uid: number, head: Buffer): Promise<Buffer> {
+    const rest = await client.fetchOne(
+      String(uid),
+      { source: { start: head.length, maxLength: REST_OF_SECTION } },
+      { uid: true },
+    );
+    if (!rest || !rest.source) {
+      throw new EmailError(`Email UID ${uid} not found`, ErrorCode.EMAIL_NOT_FOUND, uid);
+    }
+    return Buffer.concat([head, rest.source]);
+  }
+
+  /**
+   * The bytes of large attachments are left on the server: nothing here returns
+   * them. That includes images the HTML embeds by Content-ID, unless
+   * `inlineImages` asks for them. mailparser writes those into `htmlBody` as
+   * data: URIs, which are only complete when it is set; a caller that converts
+   * or sanitises the HTML drops them anyway.
+   */
+  async fetchEmail(
+    folder: string,
+    uid: number,
+    { inlineImages = true }: { inlineImages?: boolean } = {},
+  ): Promise<EmailFull> {
     const client = this.createClient();
     try {
       await client.connect();
@@ -554,14 +590,30 @@ export class ImapService {
       try {
         const fetchResult = await client.fetchOne(
           String(uid),
-          { source: true, bodyStructure: true, flags: true },
+          {
+            source: { start: 0, maxLength: FIRST_SLICE_BYTES },
+            size: true,
+            bodyStructure: true,
+            flags: true,
+          },
           { uid: true },
         );
         if (!fetchResult || !fetchResult.source) {
           throw new EmailError(`Email UID ${uid} not found`, ErrorCode.EMAIL_NOT_FOUND, uid);
         }
 
-        const parsed = await simpleParser(fetchResult.source);
+        const head = fetchResult.source;
+        const isWhole = head.length !== FIRST_SLICE_BYTES || fetchResult.size === head.length;
+        const partial = isWhole
+          ? undefined
+          : await fetchWithoutAttachments(client, uid, head, fetchResult, inlineImages);
+        let parsed = await simpleParser(
+          partial ?? (isWhole ? head : await this.fetchRemainingSource(client, uid, head)),
+        );
+        if (partial && !inlineImages && parsed.html && IMAGE_DATA_AS_TEXT.test(parsed.html)) {
+          // The image would survive into the converted body, so it has to be real.
+          parsed = await simpleParser(await this.fetchRemainingSource(client, uid, head));
+        }
         const replyTo = addressList(parsed.replyTo);
         const bcc = addressList(parsed.bcc);
         const attachmentParts = collectAttachmentParts(fetchResult.bodyStructure);
