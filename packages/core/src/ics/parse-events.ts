@@ -195,6 +195,68 @@ function emitNonExpanded(
   ];
 }
 
+const DAY_MS = 86_400_000;
+
+function dayNumber(time: ICAL.Time): number {
+  return Date.UTC(time.year, time.month - 1, time.day) / DAY_MS;
+}
+
+/**
+ * A later start from which ical.js yields the same occurrences in the range as
+ * it does from DTSTART, or undefined to iterate from DTSTART.
+ *
+ * Stepping through ten years of a daily series takes ~60 ms (#229). A plain
+ * DAILY or WEEKLY rule repeats every INTERVAL days or weeks of wall-clock time,
+ * so it can start any whole number of periods after DTSTART. Rules that count
+ * from DTSTART (COUNT), depend on the month or year, or merge with other dates
+ * (RDATE, a second RRULE) can't. UNTIL needs no care: it is checked against
+ * each occurrence.
+ */
+function laterStart(event: ICAL.Event, rangeStart: ICAL.Time): ICAL.Time | undefined {
+  const start = event.startDate;
+  const rules = event.component.getAllProperties("rrule");
+  const rule = rules[0]?.getFirstValue();
+  if (
+    !(start instanceof ICAL.Time) ||
+    !(rule instanceof ICAL.Recur) ||
+    rules.length > 1 ||
+    event.component.hasProperty("rdate") ||
+    (rule.freq !== "DAILY" && rule.freq !== "WEEKLY") ||
+    rule.count !== null ||
+    Object.keys(rule.parts).some((part) => part !== "BYDAY") ||
+    rule.getComponent("BYDAY").some((day) => !/^[A-Z]{2}$/.test(String(day)))
+  ) {
+    return undefined;
+  }
+
+  const exdates = event.component.getAllProperties("exdate").flatMap((p) => p.getValues());
+  // ical.js throws after 500 excluded occurrences in a row. Leave it to it.
+  if (exdates.length > 400 || !exdates.every((d) => d instanceof ICAL.Time)) return undefined;
+
+  // At least one occurrence falls in every `cycle` days.
+  const cycle = 7 * rule.interval;
+  const period = rule.freq === "DAILY" ? rule.interval : cycle;
+  // Days are wall-clock ones, so a week's margin covers any UTC offset, and the
+  // first occurrence, which ical.js yields even when it doesn't match BYDAY.
+  // ical.js expands a zone's rules about five years ahead and again past that;
+  // staying within two years leaves that to happen as it would from DTSTART.
+  let latest = Math.min(rangeStart.toUnixTime() / 86_400, Date.now() / DAY_MS + 730) - 7;
+  // ical.js moves past at most one EXDATE per occurrence. Start where it would
+  // have passed every earlier one, or else before the EXDATE.
+  const excluded = exdates.map(dayNumber).sort((a, b) => a - b);
+  for (let i = excluded.length - 1; i >= 0; i--) {
+    if (excluded[i] < latest - (i + 4) * cycle) break;
+    latest = Math.min(latest, excluded[i] - 3);
+  }
+
+  const periods = Math.floor((latest - dayNumber(start)) / period);
+  if (!(periods > 0)) return undefined;
+  start.toUnixTime(); // expands the zone from DTSTART's year, as iterating from it does
+  const later = start.clone();
+  later.adjust(periods * period, 0, 0, 0);
+  return later;
+}
+
 function emitOccurrences(event: ICAL.Event, range: TimeRange, timezone?: string): ParsedEvent[] {
   const out: ParsedEvent[] = [];
   const rangeStart = ICAL.Time.fromJSDate(new Date(range.start), true);
@@ -203,7 +265,7 @@ function emitOccurrences(event: ICAL.Event, range: TimeRange, timezone?: string)
   // RRULE of its own, so building them from it made a moved occurrence report
   // isRecurring: false and no rule while its siblings reported both (#99).
   const series = buildBaseEvent(event.component);
-  const it = event.iterator();
+  const it = event.iterator(laterStart(event, rangeStart));
   // event.iterator().next() returns null/undefined when the series is exhausted
   // (finite RRULEs with COUNT or UNTIL hit this branch). Range is half-open
   // [start, end) per RFC 4791 §9.9 — an occurrence whose DTSTART equals
