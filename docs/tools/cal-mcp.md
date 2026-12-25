@@ -264,7 +264,7 @@ Import events from iCalendar (.ics) content into a calendar.
 }
 ```
 
-Events are written a few at a time and then read back together. `failed` and `events` keep the order of the file. When the connection drops during a write, that event is in `failed` although the server may have stored it, and its `message` says so. Importing it again does not add it twice: an event that is already there is refused with a 412.
+Events are written one after another and then read back together. When the connection drops during a write, that event is in `failed` although the server may have stored it, and its `message` says so. Importing it again does not add it twice: an event that is already there is refused.
 
 The content is split by UID (a recurring series and its overrides stay one calendar object) and each object is written separately, so one rejected event does not stop the rest: it is reported under `failed` with the server's reason. Errors with `INVALID_ICS` if no events parse from the ICS content.
 

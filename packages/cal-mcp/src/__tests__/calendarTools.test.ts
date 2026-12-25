@@ -213,8 +213,7 @@ describe("calendarTools", () => {
         async (_cal: string, _ics: string, uid: string) => {
           sent.push(uid);
           inFlightAtSend.push(++inFlight);
-          // Later events answer sooner, so finishing order is not file order.
-          await new Promise((r) => setTimeout(r, 24 - 2 * uids.indexOf(uid)));
+          await new Promise((r) => setTimeout(r, 1));
           inFlight--;
           if (bad.includes(uid)) throw new Error(`refused ${uid}`);
         },
@@ -236,11 +235,11 @@ describe("calendarTools", () => {
       return { sent, inFlightAtSend, payload: JSON.parse(result.content[0].text) };
     }
 
-    it("writes the first event alone, the rest four at a time, each once", async () => {
+    it("writes one event at a time, each once, in the file's order", async () => {
       const { sent, inFlightAtSend } = await importing([]);
       expect(sent).toEqual(uids);
-      expect(inFlightAtSend.slice(0, 2)).toEqual([1, 1]);
-      expect(Math.max(...inFlightAtSend)).toBe(4);
+      // Overlapping writes can share a sync-token on Nextcloud, which hides events from other devices.
+      expect(Math.max(...inFlightAtSend)).toBe(1);
     });
 
     it("reads everything back in one go and keeps the file's order", async () => {
@@ -281,16 +280,6 @@ describe("calendarTools", () => {
       const { failed } = JSON.parse(result.content[0].text);
       expect(failed[0].message).toMatch(/^fetch failed \(ECONNRESET\)\. .*may be stored/);
       expect(failed[1]).toEqual({ uid: "c", message: "412 Precondition failed" });
-    });
-
-    it("stays at one write at a time until one has succeeded", async () => {
-      const { inFlightAtSend } = await importing(["u0", "u1", "u2"]);
-      expect(inFlightAtSend.slice(0, 5)).toEqual([1, 1, 1, 1, 1]);
-      expect(Math.max(...inFlightAtSend)).toBe(4);
-      const refused = await importing(uids);
-      expect(Math.max(...refused.inFlightAtSend)).toBe(1);
-      expect(refused.payload).toMatchObject({ imported: 0, events: [] });
-      expect(refused.payload.failed).toHaveLength(12);
     });
   });
 

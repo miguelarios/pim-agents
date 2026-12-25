@@ -332,12 +332,6 @@ const READ_ONLY = {
   openWorldHint: true,
 } as const;
 
-/**
- * Writes import_ics has in flight at once. Providers' rate limits are not
- * known, so this is kept low; most of the time saved is saved by here.
- */
-const IMPORT_WRITES = 4;
-
 const UNANSWERED =
   "If the write had already been sent, the event may be stored; importing it again does not add it twice.";
 
@@ -1232,31 +1226,24 @@ const TOOLS: ReadonlyArray<ToolDef<IcsCalendarBackend>> = [
           return calFail(ErrorCode.INVALID_ICS, "No events found in ICS content");
         }
         const failures = new Map<string, string>();
-        const write = async ({ uid, ics }: (typeof groups)[number]) => {
+        // One write at a time. Nextcloud gives writes that overlap the same
+        // sync-token, and a phone syncing between two of them then never hears
+        // of the second.
+        for (const { uid, ics } of groups) {
           try {
             await service.createEvent(args.calendar, ics, uid);
           } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
-            // One dropped connection can take several writes with it, and the
-            // server may have finished any of them. Sending one again to find
-            // out is left to the caller: the write is refused if it is there.
+            // The server may have finished a write whose answer was lost.
+            // Sending it again to find out is left to the caller: the write is
+            // refused if the event is there.
             failures.set(
               uid,
               err instanceof ConnectionError ? `${message}. ${UNANSWERED}` : message,
             );
           }
-        };
-        // One at a time until one is in: the first write of a process also logs
-        // in and lists the calendars, which the others then share, and a server
-        // that refuses everything is asked no faster than before.
-        let next = 0;
-        while (next < groups.length && failures.size === next) await write(groups[next++]);
-        const writeRest = async () => {
-          while (next < groups.length) await write(groups[next++]);
-        };
-        await Promise.all(Array.from({ length: IMPORT_WRITES }, writeRest));
+        }
 
-        // In the file's order, whatever order the writes finished in.
         const written = groups.map((g) => g.uid).filter((uid) => !failures.has(uid));
         const failed = groups.flatMap(({ uid }) => {
           const message = failures.get(uid);
