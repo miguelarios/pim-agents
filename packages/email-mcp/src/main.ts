@@ -51,6 +51,7 @@ export async function startServer(): Promise<void> {
 
   const handleShutdown = async () => {
     await handle.close();
+    services.imap.close();
     await Promise.all([disposeUrlCleaner(), disposeUrlProxy()]);
     process.exit(0);
   };

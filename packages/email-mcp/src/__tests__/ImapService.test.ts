@@ -35,6 +35,9 @@ vi.mock("imapflow", () => ({
   ImapFlow: vi.fn().mockImplementation(() => ({
     connect: mockConnect,
     logout: mockLogout,
+    on: vi.fn(),
+    close: vi.fn(),
+    mailboxOpen: vi.fn().mockResolvedValue({ path: "INBOX" }),
     getMailboxLock: mockGetMailboxLock.mockResolvedValue({
       release: vi.fn(),
     }),
@@ -114,6 +117,27 @@ describe("ImapService", () => {
     service = new ImapService(testConfig);
   });
 
+  describe("IMAP_POOL_SIZE", () => {
+    afterEach(() => vi.unstubAllEnvs());
+
+    it("0 logs every call in and out, as before the pool", async () => {
+      vi.stubEnv("IMAP_POOL_SIZE", "0");
+      const unpooled = new ImapService(testConfig);
+      mockList.mockResolvedValue([]);
+      await unpooled.listFolders();
+      await unpooled.listFolders();
+      expect(mockConnect).toHaveBeenCalledTimes(2);
+      expect(mockLogout).toHaveBeenCalledTimes(2);
+    });
+
+    it("falls back to the default when it cannot be read", async () => {
+      vi.stubEnv("IMAP_POOL_SIZE", "lots");
+      mockList.mockResolvedValue([]);
+      await new ImapService(testConfig).listFolders();
+      expect(mockLogout).not.toHaveBeenCalled();
+    });
+  });
+
   describe("listFolders", () => {
     it("returns list of IMAP folders", async () => {
       mockList.mockResolvedValueOnce([
@@ -148,7 +172,8 @@ describe("ImapService", () => {
         delimiter: "/",
       });
       expect(mockConnect).toHaveBeenCalled();
-      expect(mockLogout).toHaveBeenCalled();
+      // Kept for the next call rather than logged out.
+      expect(mockLogout).not.toHaveBeenCalled();
     });
   });
 
@@ -2800,7 +2825,8 @@ describe("IMAP failures name the condition (misclassified errors, #150 follow-up
     expect(err.isRetryable).toBe(false);
     expect(err.message).toContain("Folder not found: Nope");
     expect(err.message).toContain("Mailbox doesn't exist: Nope");
-    expect(mockLogout).toHaveBeenCalled();
+    // A refusal leaves the connection usable, so it is kept.
+    expect(mockLogout).not.toHaveBeenCalled();
   });
 
   it("misclassified: STATUS on a missing folder is FOLDER_NOT_FOUND", async () => {
