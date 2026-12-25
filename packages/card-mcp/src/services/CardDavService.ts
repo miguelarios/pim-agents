@@ -661,6 +661,11 @@ export class CardDavService implements ContactsBackend {
     return (await this.fetchBook(addressBookUrl, opts)).map((entry) => entry.contact);
   }
 
+  heldContacts(listed: AddressBook): Contact[] | undefined {
+    const version = bookVersion(listed);
+    return version ? this.bookCache?.held(listed.url, version) : undefined;
+  }
+
   /**
    * Reads a whole book like {@link fetchContacts}, but keeps each card's URL,
    * etag and raw data alongside the parsed contact. A caller that has to read

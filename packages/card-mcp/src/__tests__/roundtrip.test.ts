@@ -33,6 +33,7 @@ function fakeService() {
       .fn()
       .mockImplementation(async (ref: string) => ({ displayName: ref, url: ref })),
     fetchContacts: vi.fn().mockResolvedValue([CONTACT]),
+    heldContacts: vi.fn(),
     fetchBook: vi
       .fn()
       .mockResolvedValue([

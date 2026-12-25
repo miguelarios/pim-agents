@@ -68,6 +68,12 @@ const MAX_BYTES = 32 * 1024 * 1024;
 /** How long an unchanged marker is believed before the etags are compared anyway. */
 const RECHECK_MS = 10 * 60 * 1000;
 
+/**
+ * How long after a refresh began calls still wait for it. One stuck on a dead
+ * connection takes a minute or more to fail, while a new request would work.
+ */
+const JOIN_WITHIN_MS = 5_000;
+
 /** Characters a card costs besides its JSON: path, etag, map entry. */
 const CARD_OVERHEAD = 200;
 
@@ -90,7 +96,7 @@ const CARD_OVERHEAD = 200;
 export class BookCache {
   /** Least recently used first. */
   private books = new Map<string, CachedBook>();
-  private refreshing = new Map<string, Promise<void>>();
+  private refreshing = new Map<string, { ended: Promise<void>; since: number }>();
   /** Books whose content changed under an unchanged marker. */
   private untrusted = new Set<string>();
 
@@ -108,14 +114,13 @@ export class BookCache {
   async contacts(url: string, version: string): Promise<Contact[] | undefined> {
     const key = collectionPath(url);
     if (GENERATED_BOOK.test(key) || this.untrusted.has(key)) return undefined;
-    const running = this.refreshing.get(key);
-    if (running) await running;
+    const pending = this.refreshing.get(key);
+    const waitMs = pending ? pending.since + JOIN_WITHIN_MS - Date.now() : 0;
+    const running = pending && waitMs > 0 ? pending : undefined;
+    if (running) await settledWithin(running.ended, waitMs);
+    const held = this.held(url, version);
+    if (held) return held;
     const have = this.books.get(key);
-    if (have?.version === version && Date.now() - have.checkedAt < RECHECK_MS) {
-      this.books.delete(key);
-      this.books.set(key, have);
-      return [...have.cards.values()].map((card) => JSON.parse(card.json));
-    }
     // One wait is enough. If the refresh waited for left nothing (it failed, or
     // the book is over the limit) or another has begun, queueing further calls
     // would run them one after another where they used to run at once.
@@ -123,10 +128,22 @@ export class BookCache {
 
     const refresh = this.refresh(key, url, version, have);
     const done = () => {
-      this.refreshing.delete(key);
+      // A stuck refresh may have been replaced by a newer one.
+      if (this.refreshing.get(key) === entry) this.refreshing.delete(key);
     };
-    this.refreshing.set(key, refresh.then(done, done));
+    const entry = { ended: refresh.then(done, done), since: Date.now() };
+    this.refreshing.set(key, entry);
     return refresh;
+  }
+
+  /** The book's contacts if they can be given without asking the server anything. */
+  held(url: string, version: string): Contact[] | undefined {
+    const key = collectionPath(url);
+    const have = this.books.get(key);
+    if (have?.version !== version || Date.now() - have.checkedAt >= RECHECK_MS) return undefined;
+    this.books.delete(key);
+    this.books.set(key, have);
+    return [...have.cards.values()].map((card) => JSON.parse(card.json));
   }
 
   /** After a write to the book: compare etags on the next read, whatever the marker says. */
@@ -226,6 +243,18 @@ export class BookCache {
       total -= book.bytes;
     }
   }
+}
+
+/** Waits for `ended`, but no longer than `ms`. */
+async function settledWithin(ended: Promise<void>, ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([
+    ended,
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, ms);
+    }),
+  ]);
+  clearTimeout(timer);
 }
 
 /** Undefined when a card has no etag to compare later, or two share a path. */

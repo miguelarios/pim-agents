@@ -248,6 +248,26 @@ describe("whole-book cache", () => {
     expect(rest.map((r) => r.status)).toEqual(["fulfilled", "fulfilled"]);
   });
 
+  it("stops waiting for a read that hangs, and starts afresh for later calls", async () => {
+    vi.useFakeTimers();
+    try {
+      server.client.fetchVCards.mockImplementationOnce(() => new Promise(() => {}));
+      void names();
+      await vi.advanceTimersByTimeAsync(1_000);
+      const joined = names();
+      await vi.advanceTimersByTimeAsync(3_900);
+      expect(server.client.fetchVCards).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(200);
+      expect((await joined).length).toBeGreaterThan(0);
+      const reads = server.client.fetchVCards.mock.calls.length;
+      await names(); // replaces the stuck read, so it is kept
+      await names();
+      expect(server.client.fetchVCards).toHaveBeenCalledTimes(reads + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not cache a book without a sync-token, whatever its ctag says", async () => {
     server.state.syncToken = false;
     await names();

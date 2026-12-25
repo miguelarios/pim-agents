@@ -27,6 +27,7 @@ import { duplicateContactError } from "../services/CardDavService.js";
 import { pickPreferred } from "../services/preferred.js";
 import {
   ADDRESS_BOOK_PROP,
+  type BookRef,
   booksToSearch,
   locateBookFor,
   readAcrossBooks,
@@ -95,9 +96,9 @@ async function loadGroupWithBook(
 
 /**
  * Finds a group for reading. Unlike {@link loadGroupWithBook}, which a write
- * uses for the stored card, this reads every searched book whole and looks in
- * what comes back: the backend can answer a whole book it already holds, where
- * locating a UID always takes a query per book.
+ * uses for the stored card, this first looks in the books the backend already
+ * holds. Only the others are asked for the UID, and only the group's own book
+ * is read whole: another one can be large enough to matter.
  */
 async function readGroupWithBook(
   uid: string,
@@ -107,10 +108,12 @@ async function readGroupWithBook(
   const books = await booksToSearch(explicit, service);
   const hits = (
     await Promise.all(
-      books.map(async ({ url, label, listed }) => {
-        const book = await service.fetchContacts(url, { detailLevel: "summary", listed });
-        const group = book.find((c) => c.uid === uid);
-        return group ? [{ label, group, book }] : [];
+      books.map(async (ref) => {
+        const held = ref.listed && service.heldContacts(ref.listed);
+        const found = held
+          ? held.some((c) => c.uid === uid)
+          : books.length === 1 || (await isInBook(uid, ref, service));
+        return found ? [{ ...ref, held }] : [];
       }),
     )
   ).flat();
@@ -127,8 +130,22 @@ async function readGroupWithBook(
       uid,
     );
   }
-  assertIsGroup(uid, hits[0].group);
-  return hits[0];
+  const [{ url, label, listed, held }] = hits;
+  const book = held ?? (await service.fetchContacts(url, { detailLevel: "summary", listed }));
+  const group = book.find((c) => c.uid === uid);
+  if (!group) throw new ContactError(`Group ${uid} not found`, ErrorCode.CONTACT_NOT_FOUND, uid);
+  assertIsGroup(uid, group);
+  return { label, group, book };
+}
+
+async function isInBook(uid: string, book: BookRef, service: ContactsBackend): Promise<boolean> {
+  try {
+    await service.locateContact(uid, [book]);
+    return true;
+  } catch (err) {
+    if (err instanceof ContactError && err.code === ErrorCode.CONTACT_NOT_FOUND) return false;
+    throw err;
+  }
 }
 
 /**
