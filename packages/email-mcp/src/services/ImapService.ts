@@ -201,7 +201,7 @@ export class ImapService {
     this.timezone = getTimezone();
   }
 
-  private createClient(socketTimeout = this.timeouts.socketTimeout): ImapFlow {
+  private createClient(): ImapFlow {
     const client = new ImapFlow({
       host: this.config.imap.host,
       port: this.config.imap.port,
@@ -211,11 +211,9 @@ export class ImapService {
         pass: this.config.imap.pass,
       },
       logger: false,
-      connectionTimeout: this.timeouts.connectionTimeout,
-      greetingTimeout: this.timeouts.greetingTimeout,
-      socketTimeout,
+      ...this.timeouts,
     });
-    return guardConnection(client, socketTimeout);
+    return guardConnection(client, this.timeouts.socketTimeout);
   }
 
   /** One message's BODYSTRUCTURE node for `partId`, on an open, locked client. */
@@ -1070,7 +1068,7 @@ export class ImapService {
     rawSource: Buffer,
     flags: string[],
   ): Promise<{ uid: number }> {
-    const client = this.createClient(this.timeouts.uploadTimeout);
+    const client = this.createClient();
     try {
       await client.connect();
       const result = await (client as any).append(folder, rawSource, flags);
@@ -1165,7 +1163,7 @@ export class ImapService {
     flags: string[],
     messageId: string,
   ): Promise<DraftReplacement> {
-    const client = this.createClient(this.timeouts.uploadTimeout);
+    const client = this.createClient();
     try {
       await client.connect();
       const lock = await client.getMailboxLock(folder);

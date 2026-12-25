@@ -12,27 +12,18 @@ export interface MailTimeouts {
   socketTimeout: number;
 }
 
-export interface ImapTimeouts extends MailTimeouts {
-  /** `socketTimeout` on a connection that uploads a message. */
-  uploadTimeout: number;
-}
-
 /**
  * imapflow waits 90 s to connect and 5 minutes on a silent connection.
  *
- * The silence limit has to outlast a server that is only busy: Dovecot reports
+ * The silence limit has to outlast a server that is only busy. Dovecot reports
  * progress every 10 s during a long search, but others may say nothing until
- * they are done. It stays under the 60 s after which MCP clients give up on a
- * request by default, so the caller is told what happened.
- *
- * An upload gets longer: the last few megabytes sit in the operating system's
- * send buffer, which looks like silence, and take half a minute at 1 Mbit/s.
+ * they are done. The last few megabytes of an upload look like silence too:
+ * they sit in the operating system's send buffer.
  */
-export const IMAP_TIMEOUTS: ImapTimeouts = {
+export const IMAP_TIMEOUTS: MailTimeouts = {
   connectionTimeout: 10_000,
   greetingTimeout: 10_000,
-  socketTimeout: 45_000,
-  uploadTimeout: 120_000,
+  socketTimeout: 120_000,
 };
 
 /** Codes imapflow rejects with once the connection is gone, whatever ended it. */

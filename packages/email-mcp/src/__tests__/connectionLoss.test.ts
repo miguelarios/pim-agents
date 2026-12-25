@@ -96,7 +96,7 @@ function config(port: number) {
   const account = { host: "127.0.0.1", port, user: "me@test.com", pass: "pw", secure: false };
   return { imap: account, smtp: account } as ConstructorParameters<typeof ImapService>[0];
 }
-const imapAt = (port: number) => new ImapService(config(port), { ...TIMEOUTS, uploadTimeout: 900 });
+const imapAt = (port: number) => new ImapService(config(port), TIMEOUTS);
 const smtpAt = (port: number) => new SmtpService(config(port), TIMEOUTS);
 const MESSAGE = Buffer.from("Message-ID: <a@test.com>\r\nSubject: hi\r\n\r\nhello\r\n");
 const send = (port: number) =>
@@ -220,12 +220,12 @@ describe("an IMAP server that says nothing", () => {
     });
   });
 
-  it("gives a message being saved longer", async () => {
+  it("does not call a save that timed out safe to repeat", async () => {
     const port = await imapServer({ APPEND: silent });
     await expect(imapAt(port).appendMessage("Drafts", MESSAGE, [])).rejects.toMatchObject({
       code: "CONNECTION_TIMEOUT",
       isRetryable: false,
-      message: expect.stringContaining("sent nothing for 0.9 s"),
+      message: expect.stringContaining("sent nothing for 0.5 s"),
     });
   });
 
