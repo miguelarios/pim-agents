@@ -7,7 +7,7 @@ import {
   toPimError,
 } from "@miguelarios/pim-core";
 import { ImapFlow } from "imapflow";
-import { type Attachment, simpleParser } from "mailparser";
+import { type Attachment, type ParsedMail, simpleParser } from "mailparser";
 import { uidSort } from "../imapSort.js";
 import { type SearchParams, buildSearchCriteria, criteriaForServer } from "../search.js";
 import { uidSets } from "../uidSet.js";
@@ -561,7 +561,7 @@ export class ImapService {
           throw new EmailError(`Email UID ${uid} not found`, ErrorCode.EMAIL_NOT_FOUND, uid);
         }
 
-        const parsed = await simpleParser(fetchResult.source);
+        const parsed = await parseMessage(fetchResult.source, fetchResult.bodyStructure);
         const replyTo = addressList(parsed.replyTo);
         const bcc = addressList(parsed.bcc);
         const attachmentParts = collectAttachmentParts(fetchResult.bodyStructure);
@@ -1292,6 +1292,31 @@ function compareSummaries(
       return direction * (aVal - bVal);
     }
   }
+}
+
+/**
+ * Parses a message without building mailparser's `textAsHtml`, which nothing
+ * here reads. Its link detection rescans the rest of the text for every email
+ * address, so the time grows with the square of a long plain-text thread.
+ *
+ * The same option also blanks a plain-text part shown beside an HTML one
+ * (a mailing-list footer in multipart/mixed). mailparser joins body parts with
+ * `<br/>\n`, so a blanked part leaves that separator at an edge or doubled;
+ * such a message, or one whose HTML came out empty, is parsed again in full.
+ */
+async function parseMessage(source: Buffer, structure: unknown): Promise<ParsedMail> {
+  const parsed = await simpleParser(source, { skipTextToHtml: true });
+  const joined = "<br/>\n";
+  const html = parsed.html || "";
+  const blanked = html
+    ? html.startsWith(joined) || html.endsWith(joined) || html.includes(joined + joined)
+    : hasHtmlPart(structure as BodyPartNode | undefined);
+  return blanked ? simpleParser(source) : parsed;
+}
+
+function hasHtmlPart(node: BodyPartNode | undefined): boolean {
+  if (!node) return false;
+  return node.type?.toLowerCase() === "text/html" || (node.childNodes ?? []).some(hasHtmlPart);
 }
 
 function hasAttachmentParts(bodyStructure: any): boolean {

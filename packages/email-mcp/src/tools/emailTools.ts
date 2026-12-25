@@ -2262,7 +2262,13 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
         );
 
         // Parse headers for SMTP envelope
-        const parsed = await simpleParser(rawSource);
+        // Only addresses, subject and attachments are read below: skip the body
+        // conversions, whose link detection is quadratic in long plain text.
+        const parsed = await simpleParser(rawSource, {
+          skipTextToHtml: true,
+          skipHtmlToText: true,
+          keepCidLinks: true,
+        });
         const toAddrs = addressesOf(parsed.to);
         const ccAddrs = addressesOf(parsed.cc);
         const bccAddrs = addressesOf(parsed.bcc);
