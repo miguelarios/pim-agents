@@ -50,19 +50,7 @@ export interface ContactsBackend {
   deleteAddressBook(url: string): Promise<void>;
 
   // ── Contacts ──────────────────────────────────────────────────────────────
-  /**
-   * Every contact in a book. `listed` is the book's entry from a listing read
-   * in the same call; it can save asking again whether the book changed.
-   */
-  fetchContacts(
-    addressBookUrl: string,
-    opts?: { detailLevel?: DetailLevel; listed?: AddressBook },
-  ): Promise<Contact[]>;
-  /**
-   * The summaries of a book from a listing read in the same call, if they can
-   * be given without reading the book. Undefined says nothing about the book.
-   */
-  heldContacts(listed: AddressBook): Contact[] | undefined;
+  fetchContacts(addressBookUrl: string, opts?: { detailLevel?: DetailLevel }): Promise<Contact[]>;
   /** Every contact in a book together with where each is stored. */
   fetchBook(addressBookUrl: string, opts?: { detailLevel?: DetailLevel }): Promise<BookEntry[]>;
   searchContacts(

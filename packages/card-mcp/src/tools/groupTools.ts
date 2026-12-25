@@ -23,11 +23,9 @@ import {
 } from "@miguelarios/pim-core/mcp";
 import type { ContactsBackend } from "../providers/ContactsBackend.js";
 import type { LocatedContact } from "../providers/types.js";
-import { duplicateContactError } from "../services/CardDavService.js";
 import { pickPreferred } from "../services/preferred.js";
 import {
   ADDRESS_BOOK_PROP,
-  type BookRef,
   booksToSearch,
   locateBookFor,
   readAcrossBooks,
@@ -69,6 +67,13 @@ function assertIsGroup(uid: string, group: Contact): void {
   }
 }
 
+function findGroup(uid: string, book: Contact[]): Contact {
+  const group = book.find((c) => c.uid === uid);
+  if (!group) throw new ContactError(`Group ${uid} not found`, ErrorCode.CONTACT_NOT_FOUND, uid);
+  assertIsGroup(uid, group);
+  return group;
+}
+
 /**
  * Loads a group together with the whole book it lives in, for callers that
  * need the members: one fetch serves both the lookup and the member list.
@@ -92,60 +97,6 @@ async function loadGroupWithBook(
     located: entry.located,
     book: entries.map((e) => e.contact),
   };
-}
-
-/**
- * Finds a group for reading. Unlike {@link loadGroupWithBook}, which a write
- * uses for the stored card, this first looks in the books the backend already
- * holds. Only the others are asked for the UID, and only the group's own book
- * is read whole: another one can be large enough to matter.
- */
-async function readGroupWithBook(
-  uid: string,
-  explicit: string | undefined,
-  service: ContactsBackend,
-): Promise<{ label: string; group: Contact; book: Contact[] }> {
-  const books = await booksToSearch(explicit, service);
-  const hits = (
-    await Promise.all(
-      books.map(async (ref) => {
-        const held = ref.listed && service.heldContacts(ref.listed);
-        const found = held
-          ? held.some((c) => c.uid === uid)
-          : books.length === 1 || (await isInBook(uid, ref, service));
-        return found ? [{ ...ref, held }] : [];
-      }),
-    )
-  ).flat();
-  if (hits.length > 1) {
-    throw duplicateContactError(
-      uid,
-      hits.map((h) => h.label),
-    );
-  }
-  if (hits.length === 0) {
-    throw new ContactError(
-      books.length > 1 ? `Contact ${uid} not found in any address book` : `Group ${uid} not found`,
-      ErrorCode.CONTACT_NOT_FOUND,
-      uid,
-    );
-  }
-  const [{ url, label, listed, held }] = hits;
-  const book = held ?? (await service.fetchContacts(url, { detailLevel: "summary", listed }));
-  const group = book.find((c) => c.uid === uid);
-  if (!group) throw new ContactError(`Group ${uid} not found`, ErrorCode.CONTACT_NOT_FOUND, uid);
-  assertIsGroup(uid, group);
-  return { label, group, book };
-}
-
-async function isInBook(uid: string, book: BookRef, service: ContactsBackend): Promise<boolean> {
-  try {
-    await service.locateContact(uid, [book]);
-    return true;
-  } catch (err) {
-    if (err instanceof ContactError && err.code === ErrorCode.CONTACT_NOT_FOUND) return false;
-    throw err;
-  }
 }
 
 /**
@@ -206,8 +157,8 @@ export const GROUP_TOOLS: ReadonlyArray<ToolDef<ContactsBackend>> = [
     handler: async (args: ListArgs, service) => {
       try {
         const books = await booksToSearch(args.addressBook, service);
-        const contacts = await readAcrossBooks(books, (url, listed) =>
-          service.fetchContacts(url, { detailLevel: "summary", listed }),
+        const contacts = await readAcrossBooks(books, (url) =>
+          service.fetchContacts(url, { detailLevel: "summary" }),
         );
         const groups = contacts.filter(isGroup).map((g) => ({
           uid: g.uid,
@@ -243,7 +194,9 @@ export const GROUP_TOOLS: ReadonlyArray<ToolDef<ContactsBackend>> = [
     outputSchema: groupDetailSchema,
     handler: async (args: GetArgs, service) => {
       try {
-        const { label, group, book } = await readGroupWithBook(args.uid, args.addressBook, service);
+        const { bookUrl, label } = await locateBookFor(args.uid, args.addressBook, service);
+        const book = await service.fetchContacts(bookUrl, { detailLevel: "summary" });
+        const group = findGroup(args.uid, book);
         const byUid = new Map(book.map((c) => [c.uid, c]));
         const members: Array<{ uid: string; fullName: string; email?: string }> = [];
         const missingMembers: string[] = [];

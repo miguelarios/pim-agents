@@ -35,7 +35,7 @@ export async function startServer(): Promise<void> {
   // addressbook-query filtering answers wrongly rather than not at all.
   const service = new CardDavService(loadCardDavConfig(), {
     serverSearch: process.env.CARDDAV_SERVER_SEARCH?.toLowerCase() !== "off",
-    // The same, for a server whose sync-token does not move on every change.
+    // The same, for a server whose etags do not change with every edit.
     bookCache: process.env.CARDDAV_BOOK_CACHE?.toLowerCase() !== "off",
   });
 

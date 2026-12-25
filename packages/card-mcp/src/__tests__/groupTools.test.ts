@@ -64,10 +64,8 @@ function fakeService() {
     fetchBook: vi.fn(async (url: string) =>
       (byUrl[url] ?? []).map((contact) => ({ contact, located: locate(url, contact) })),
     ),
-    heldContacts: vi.fn((_listed: { url: string }): Contact[] | undefined => undefined),
-    locateContact: vi.fn(async (uid: string, books: Array<{ url: string }>) => {
-      for (const { url: bookUrl } of books) {
-        const contacts = byUrl[bookUrl] ?? [];
+    locateContact: vi.fn(async (uid: string) => {
+      for (const [bookUrl, contacts] of Object.entries(byUrl)) {
         const contact = contacts.find((c) => c.uid === uid);
         if (contact) return locate(bookUrl, contact);
       }
@@ -151,57 +149,19 @@ describe("get_group", () => {
       ],
     };
     service.fetchContacts.mockResolvedValueOnce([cara, group("g1", "Book Club", ["c"])]);
-    const res = await callTool("get_group", { uid: "g1", addressBook: "Personal" }, service);
+    const res = await callTool("get_group", { uid: "g1" }, service);
     expect(res.structuredContent.members).toEqual([
       { uid: "c", fullName: "Cara", email: "cara@home.io" },
     ]);
   });
 
-  it("reads only the group's own book whole, and lists the books once", async () => {
+  it("reads the book once, and lists the books once", async () => {
     const service = fakeService();
     await callTool("get_group", { uid: "g1" }, service);
     expect(service.listAddressBooks).toHaveBeenCalledTimes(1);
     expect(service.fetchContacts).toHaveBeenCalledTimes(1);
-    expect(service.fetchContacts).toHaveBeenCalledWith("/p/", {
-      detailLevel: "summary",
-      listed: { url: "/p/", displayName: "Personal" },
-    });
+    expect(service.fetchContacts).toHaveBeenCalledWith("/p/", { detailLevel: "summary" });
     expect(service.fetchBook).not.toHaveBeenCalled();
-  });
-
-  it("asks only for the books that are not held, and reads none it holds", async () => {
-    const service = fakeService();
-    service.heldContacts.mockImplementation(({ url }) =>
-      url === "/p/" ? [group("g1", "Book Club", [])] : undefined,
-    );
-    const res = await callTool("get_group", { uid: "g1" }, service);
-    expect(res.structuredContent.addressBook).toBe("Personal");
-    expect(service.locateContact.mock.calls.map(([, books]) => books[0].url)).toEqual(["/w/"]);
-    expect(service.fetchContacts).not.toHaveBeenCalled();
-  });
-
-  it("does not read a lookup that failed as an absent group", async () => {
-    const service = fakeService();
-    service.locateContact.mockRejectedValue(new Error("fetch failed"));
-    const res = await callTool("get_group", { uid: "g1" }, service);
-    expect(JSON.parse(res.content[0].text).error).not.toBe("CONTACT_NOT_FOUND");
-  });
-
-  it("reads only the book it was given", async () => {
-    const service = fakeService();
-    const res = await callTool("get_group", { uid: "g2", addressBook: "Work" }, service);
-    expect(res.structuredContent.addressBook).toBe("Work");
-    expect(service.fetchContacts).toHaveBeenCalledTimes(1);
-  });
-
-  it("refuses a group UID held by two books, naming both", async () => {
-    const service = fakeService();
-    service.heldContacts.mockReturnValueOnce([group("g1", "Book Club", [])]);
-    service.locateContact.mockResolvedValue({} as never);
-    const res = await callTool("get_group", { uid: "g1" }, service);
-    const error = JSON.parse(res.content[0].text);
-    expect(error.error).toBe("CONTACT_CONFLICT");
-    expect(error.message).toMatch(/pass addressBook to pick one of: Personal, Work/);
   });
 
   it("fails as CONTACT_NOT_FOUND for an unknown UID", async () => {
