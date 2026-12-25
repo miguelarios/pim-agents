@@ -1756,7 +1756,7 @@ describe("CalDavService", () => {
       parseIcsEvents.mockReset().mockReturnValue([]);
     });
 
-    it("keeps to 6 requests per account, over one login and one listing each", async () => {
+    it("keeps each call to 6 requests per account, over one login and one listing", async () => {
       const { __mockClient } = (await import("tsdav")) as any;
       let running = 0;
       let peak = 0;
@@ -1767,14 +1767,39 @@ describe("CalDavService", () => {
         return [];
       });
       const ids = names.map((name) => `mailbox/${name}`);
-      // Two calls at once share the account's 6.
+      await service.getFreeBusy(ids, ...RANGE);
+      expect(peak).toBe(6);
       await Promise.all([
         service.getFreeBusy(ids, ...RANGE),
         service.findFreeSlots(ids, ...RANGE, 30),
       ]);
-      expect(peak).toBe(6);
+      expect(peak).toBeLessThanOrEqual(12);
       expect(__mockClient.login).toHaveBeenCalledTimes(1);
       expect(__mockClient.fetchCalendars).toHaveBeenCalledTimes(1);
+    });
+
+    it("answers a call while an earlier one is stuck on dead connections", async () => {
+      const { __mockClient } = (await import("tsdav")) as any;
+      __mockClient.fetchCalendarObjects.mockReturnValue(new Promise(() => {}));
+      void service.findFreeSlots(
+        names.map((name) => `mailbox/${name}`),
+        ...RANGE,
+        30,
+      );
+      await later(5);
+      expect(__mockClient.fetchCalendarObjects).toHaveBeenCalledTimes(6);
+      __mockClient.fetchCalendarObjects.mockResolvedValue([]);
+      await expect(service.findFreeSlots(["mailbox/Cal0"], ...RANGE, 30)).resolves.toHaveLength(1);
+    });
+
+    it("does not wait for a login that has been stuck for a while", async () => {
+      const { __mockClient } = (await import("tsdav")) as any;
+      const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
+      __mockClient.login.mockReturnValueOnce(new Promise(() => {}));
+      void service.findFreeSlots(["mailbox/Cal0"], ...RANGE, 30);
+      now.mockReturnValue(6_500);
+      await expect(service.findFreeSlots(["mailbox/Cal0"], ...RANGE, 30)).resolves.toHaveLength(1);
+      now.mockRestore();
     });
 
     it("returns sources and busy periods in the order asked, whichever answers first", async () => {

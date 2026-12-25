@@ -73,20 +73,41 @@ export type {
   UnavailableProvider,
 } from "../providers/types.js";
 
-/** `make`'s promise for `key`, shared while pending and once fulfilled; a failure is not kept. */
-function shared<T>(
-  cache: Map<string, Promise<T>>,
-  key: string,
-  make: () => Promise<T>,
-): Promise<T> {
+/** A shared answer, or the request for it while that is still under way. */
+interface Shared<T> {
+  promise: Promise<T>;
+  /** When the request started, on `performance.now()`; undefined once answered. */
+  pendingSince?: number;
+}
+
+/**
+ * How long calls join a request already under way. One that takes longer may
+ * be stuck on a dead connection, which can last minutes, so a later call sends
+ * its own: a retry has to be able to work.
+ */
+const JOIN_WITHIN_MS = 5_000;
+
+/** `make`'s promise for `key`, shared while newly pending and once fulfilled; a failure is not kept. */
+function shared<T>(cache: Map<string, Shared<T>>, key: string, make: () => Promise<T>): Promise<T> {
   const existing = cache.get(key);
-  if (existing) return existing;
-  const pending = make();
-  cache.set(key, pending);
-  pending.catch(() => {
-    if (cache.get(key) === pending) cache.delete(key);
-  });
-  return pending;
+  if (
+    existing &&
+    (existing.pendingSince === undefined ||
+      performance.now() - existing.pendingSince < JOIN_WITHIN_MS)
+  ) {
+    return existing.promise;
+  }
+  const entry: Shared<T> = { promise: make(), pendingSince: performance.now() };
+  cache.set(key, entry);
+  entry.promise.then(
+    () => {
+      entry.pendingSince = undefined;
+    },
+    () => {
+      if (cache.get(key) === entry) cache.delete(key);
+    },
+  );
+  return entry.promise;
 }
 
 function asError(error: unknown): Error {
@@ -225,6 +246,7 @@ const CALENDAR_LIST_PROJECTION = {
 /**
  * Requests in flight per account when a tool reads every calendar. As many as
  * a browser opens to one server: the providers' rate limits are not known.
+ * Counted per call, so requests stuck in one call do not hold up the next.
  */
 const REQUESTS_PER_ACCOUNT = 6;
 
@@ -365,17 +387,15 @@ export function drainDebugTimings(): Array<{
 
 export class CalDavService implements IcsCalendarBackend {
   private accounts: Map<string, CalDavAccount>;
-  // Both hold promises, so calls that arrive together share one login and one
-  // listing. Deleting an entry also keeps a listing still under way, which may
-  // predate the change that made it stale, from being cached when it lands.
-  private clients: Map<string, Promise<DAVClient>> = new Map();
-  private calendarsCache: Map<string, Promise<any[]>> = new Map();
-  private limiters: Map<string, Limiter>;
+  // Calls that arrive together share one login and one listing. Deleting an
+  // entry also keeps a listing findCalendar started, which may predate the
+  // change that made it stale, from being cached when it lands.
+  private clients: Map<string, Shared<DAVClient>> = new Map();
+  private calendarsCache: Map<string, Shared<any[]>> = new Map();
   private timezone: string;
 
   constructor(config: CalDavConfig) {
     this.accounts = new Map(config.accounts.map((a) => [a.id, a]));
-    this.limiters = new Map(config.accounts.map((a) => [a.id, new Limiter(REQUESTS_PER_ACCOUNT)]));
     // A zone Intl does not know would make every formatted result throw.
     this.timezone = usableTimezone(getTimezone());
   }
@@ -401,10 +421,6 @@ export class CalDavService implements IcsCalendarBackend {
     });
   }
 
-  private limiterFor(providerId: string): Limiter {
-    return this.limiters.get(providerId) as Limiter;
-  }
-
   /**
    * `work` for every calendar at once, up to REQUESTS_PER_ACCOUNT per account.
    * Results and the error thrown are those of doing one after another.
@@ -413,11 +429,14 @@ export class CalDavService implements IcsCalendarBackend {
     calendarIds: string[],
     work: (calendarId: string) => Promise<T>,
   ): Promise<T[]> {
+    const limiters = new Map(
+      this.listProviders().map((id) => [id, new Limiter(REQUESTS_PER_ACCOUNT)]),
+    );
     let failedAt = Number.POSITIVE_INFINITY;
     return inOrder(
       calendarIds.map(async (calendarId, i) => {
         const { account } = this.resolveAccount(calendarId);
-        return this.limiterFor(account.id).run(() => {
+        return (limiters.get(account.id) as Limiter).run(() => {
           // Nobody would see this result, so the server is not asked for it.
           if (i > failedAt) throw new Error("skipped after an earlier failure");
           return work(calendarId).catch((error) => {
@@ -692,13 +711,14 @@ export class CalDavService implements IcsCalendarBackend {
   ): Promise<CalendarInfo[]> {
     const client = await this.getClient(account);
     const calendars = await this.fetchCalendarList(client);
-    this.calendarsCache.set(providerId, Promise.resolve(calendars));
+    this.calendarsCache.set(providerId, { promise: Promise.resolve(calendars) });
+    const limiter = new Limiter(REQUESTS_PER_ACCOUNT);
     const writable = await Promise.all(
       calendars.map((cal) => {
         const privSet = cal.projectedProps?.currentUserPrivilegeSet;
         if (privSet !== undefined) return this.canWrite(privSet);
         // A server that leaves it out of the listing is asked per calendar.
-        return this.limiterFor(providerId).run(() => this.fetchPrivileges(client, cal.url));
+        return limiter.run(() => this.fetchPrivileges(client, cal.url));
       }),
     );
     const out: CalendarInfo[] = [];
