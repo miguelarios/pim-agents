@@ -1305,16 +1305,15 @@ function compareSummaries(
  * is parsed in full. In case the server describes a message differently from
  * how mailparser reads it, a blanked part is also recognised in the result:
  * mailparser joins body parts with `<br/>\n`, so it leaves that separator at an
- * edge or doubled, or no HTML at all.
+ * edge or doubled.
  */
 async function parseMessage(source: Buffer, structure: unknown): Promise<ParsedMail> {
   if (showsTextBesideHtml(structure as BodyPartNode | undefined)) return simpleParser(source);
   const parsed = await simpleParser(source, { skipTextToHtml: true });
   const joined = "<br/>\n";
-  const html = parsed.html;
+  const html = parsed.html || "";
   const blanked =
-    html === "" ||
-    (html && (html.startsWith(joined) || html.endsWith(joined) || html.includes(joined + joined)));
+    html.startsWith(joined) || html.endsWith(joined) || html.includes(joined + joined);
   return blanked ? simpleParser(source) : parsed;
 }
 

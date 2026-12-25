@@ -91,11 +91,8 @@ describe("fetchEmail body parsing (#231)", () => {
     expect(email.textBody).toBe(full.text);
   });
 
-  it.each([
-    ["HTML", html],
-    ["empty HTML", emptyHtml],
-  ])("keeps plain text beside %s that the server describes as something else", async (_, part) => {
-    const { email, full } = await read(multipart("mixed", part, text), text);
+  it("keeps plain text beside HTML that the server describes as something else", async () => {
+    const { email, full } = await read(multipart("mixed", html, text), text);
 
     expect(email.htmlBody).toContain("&amp; unsubscribe");
     expect(email.htmlBody).toBe(full.html);
