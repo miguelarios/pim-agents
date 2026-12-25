@@ -1009,6 +1009,20 @@ describe("CardDavService", () => {
       client.fetchVCards.mockResolvedValue([]);
     });
 
+    it.each(["401 Unauthorized", "404 Not Found", "503 Service Unavailable"])(
+      "keeps asking the server after a %s, which is not about the query",
+      async (status) => {
+        const client = await mockClient();
+        client.addressBookQuery
+          .mockRejectedValueOnce(new Error(`Collection query failed: ${status}. `))
+          .mockResolvedValueOnce([hit("/dav/contacts/1.vcf", card("1", "Ada"))]);
+        client.fetchVCards.mockRejectedValueOnce(new Error(`Collection query failed: ${status}. `));
+        await expect(service.searchContacts(BOOK, "ada")).rejects.toThrow();
+        expect((await service.searchContacts(BOOK, "ada")).map((c) => c.uid)).toEqual(["1"]);
+        expect(client.addressBookQuery).toHaveBeenCalledTimes(2);
+      },
+    );
+
     it("falls back for a 207 that carries no card bodies, and asks again next time", async () => {
       const client = await mockClient();
       client.addressBookQuery

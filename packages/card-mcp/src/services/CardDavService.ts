@@ -279,6 +279,13 @@ export interface CardDavServiceOptions {
   serverSearch?: boolean;
 }
 
+/**
+ * A failed REPORT that says nothing about whether the server supports it: a
+ * wrong password, a book that is gone, a rate limit, or a server that is down
+ * for the moment.
+ */
+const PASSING_FAILURE = /^Collection query failed: (401|404|410|429|502|503|504) /;
+
 export class CardDavService implements ContactsBackend {
   private client: DAVClient | null = null;
   private config: CardDavConfig;
@@ -747,7 +754,8 @@ export class CardDavService implements ContactsBackend {
    *
    * A rejected REPORT (tsdav reports any non-2xx as "Collection query
    * failed") marks the server as not supporting the query for the rest of
-   * the session. A 207 whose entries carry no `address-data` is treated the
+   * the session, unless its status is about this book or this moment (see
+   * {@link PASSING_FAILURE}). A 207 whose entries carry no `address-data` is treated the
    * same way for this call: a server that answered without bodies has not
    * answered the question, and returning nothing would read as "no match".
    */
@@ -767,7 +775,7 @@ export class CardDavService implements ContactsBackend {
       });
     } catch (error) {
       if (error instanceof Error && /^Collection query failed/.test(error.message)) {
-        this.serverSearch = false;
+        if (!PASSING_FAILURE.test(error.message)) this.serverSearch = false;
         return undefined;
       }
       throw toPimError(error instanceof Error ? error : new Error(String(error)));
