@@ -57,6 +57,11 @@ vi.mock("../services/urlCache.js", () => {
         store.set(`${calendarId}::${uid}`, obj);
       },
     ),
+    setCachedObjects: vi.fn(
+      (calendarId: string, objects: Map<string, { url: string; etag?: string }>) => {
+        for (const [uid, obj] of objects) store.set(`${calendarId}::${uid}`, obj);
+      },
+    ),
     deleteCachedObject: vi.fn((calendarId: string, uid: string) => {
       store.delete(`${calendarId}::${uid}`);
     }),
@@ -369,6 +374,51 @@ describe("CalDavService", () => {
       expect(events[0].isRecurring).toBe(false);
       expect(events[0].allDay).toBe(false);
       expect(events[0].location).toBe("Office");
+    });
+
+    it("files every event's URL in one go, keeping those before a bad object", async () => {
+      const { __mockClient } = (await import("tsdav")) as any;
+      const { parseIcsEvents } = await import("@miguelarios/pim-core/ics");
+      const cache = await import("../services/urlCache.js");
+      const event = (uid: string) => ({
+        uid,
+        start: "2026-03-10T14:00:00.000Z",
+        end: "2026-03-10T15:00:00.000Z",
+        allDay: false,
+      });
+      const objects = [
+        { data: "a", url: "/cal/a.ics", etag: '"a"' },
+        { data: "b", url: "/cal/b.ics", etag: '"b"' },
+      ];
+      const list = () =>
+        service.listEvents("mailbox/Work", "2026-03-10T00:00:00Z", "2026-03-11T00:00:00Z");
+      vi.mocked(cache.setCachedObject).mockClear();
+      vi.mocked(cache.setCachedObjects).mockClear();
+
+      // Two occurrences of one series, and another event.
+      (parseIcsEvents as any)
+        .mockReturnValueOnce([event("a"), event("a")])
+        .mockReturnValueOnce([event("b")]);
+      __mockClient.fetchCalendarObjects.mockResolvedValue(objects);
+      expect(await list()).toHaveLength(3);
+      expect(cache.setCachedObject).not.toHaveBeenCalled();
+      expect(cache.setCachedObjects).toHaveBeenCalledTimes(1);
+      expect(cache.setCachedObjects).toHaveBeenCalledWith(
+        "mailbox/Work",
+        new Map([
+          ["a", { url: "/cal/a.ics", etag: '"a"' }],
+          ["b", { url: "/cal/b.ics", etag: '"b"' }],
+        ]),
+      );
+
+      (parseIcsEvents as any).mockReturnValueOnce([event("a")]).mockImplementationOnce(() => {
+        throw new Error("bad object");
+      });
+      await expect(list()).rejects.toThrow("bad object");
+      expect(cache.setCachedObjects).toHaveBeenLastCalledWith(
+        "mailbox/Work",
+        new Map([["a", { url: "/cal/a.ics", etag: '"a"' }]]),
+      );
     });
 
     it("throws CalendarError for unknown provider", async () => {

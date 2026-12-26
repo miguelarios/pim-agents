@@ -54,6 +54,7 @@ import {
   moveCachedCalendar,
   purgeCachedCalendar,
   setCachedObject,
+  setCachedObjects,
 } from "./urlCache.js";
 
 export type {
@@ -1115,6 +1116,10 @@ export class CalDavService implements IcsCalendarBackend {
 
   async listEvents(calendarId: string, start: string, end: string): Promise<EventSummary[]> {
     const { account, calendarName } = this.resolveAccount(calendarId);
+    // Populate the URL cache opportunistically so subsequent get/update/delete
+    // for any of these UIDs can skip the scan. Filed once at the end: each
+    // write replaces the whole cache file.
+    const seen = new Map<string, { url: string; etag?: string }>();
 
     try {
       const client = await this.getClient(account);
@@ -1133,10 +1138,8 @@ export class CalDavService implements IcsCalendarBackend {
         const parsed = parseIcsEvents(obj.data, wide, this.timezone);
         for (const event of parsed) {
           if (!this.overlaps(event, start, end)) continue;
-          // Populate the URL cache opportunistically so subsequent
-          // get/update/delete for any of these UIDs can skip the scan.
           if (event.uid && obj.url) {
-            setCachedObject(calendarId, event.uid, { url: obj.url, etag: obj.etag });
+            seen.set(event.uid, { url: obj.url, etag: obj.etag });
           }
           summaries.push({
             uid: event.uid,
@@ -1159,6 +1162,9 @@ export class CalDavService implements IcsCalendarBackend {
     } catch (error) {
       if (error instanceof CalendarError) throw error;
       throw toPimError(error instanceof Error ? error : new Error(String(error)));
+    } finally {
+      // Also after an object that fails to parse: the ones before it are good.
+      setCachedObjects(calendarId, seen);
     }
   }
 
@@ -1900,32 +1906,28 @@ export class CalDavService implements IcsCalendarBackend {
       }
 
       // Sort: preferred-hours slots first, then chronologically
+      const dtf = new Intl.DateTimeFormat("en-US", {
+        timeZone: this.timezone,
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      });
       const localMinutes = (d: Date): number => {
-        const dtf = new Intl.DateTimeFormat("en-US", {
-          timeZone: this.timezone,
-          hour: "2-digit",
-          minute: "2-digit",
-          hour12: false,
-        });
         const parts: Record<string, string> = {};
         for (const p of dtf.formatToParts(d)) parts[p.type] = p.value;
         return (parts.hour === "24" ? 0 : Number(parts.hour)) * 60 + Number(parts.minute);
       };
 
-      splitSlots.sort((a, b) => {
-        const aDate = new Date(a.start);
-        const bDate = new Date(b.start);
-        const aMinutes = localMinutes(aDate);
-        const bMinutes = localMinutes(bDate);
-        const aInPref = aMinutes >= prefStartMinutes && aMinutes < prefEndMinutes;
-        const bInPref = bMinutes >= prefStartMinutes && bMinutes < prefEndMinutes;
-
-        if (aInPref && !bInPref) return -1;
-        if (!aInPref && bInPref) return 1;
-        return aDate.getTime() - bDate.getTime();
+      // Work out each slot's place once, not again for every comparison.
+      const ranked = splitSlots.map((slot) => {
+        const at = new Date(slot.start);
+        const minutes = localMinutes(at);
+        const preferred = minutes >= prefStartMinutes && minutes < prefEndMinutes;
+        return { slot, at: at.getTime(), preferred };
       });
+      ranked.sort((a, b) => Number(b.preferred) - Number(a.preferred) || a.at - b.at);
 
-      return this.formatSlots(splitSlots);
+      return this.formatSlots(ranked.map((r) => r.slot));
     }
 
     return this.formatSlots(freeSlots);
