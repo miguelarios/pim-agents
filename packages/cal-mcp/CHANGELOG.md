@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.1.1 (2026-12-25)
+
+Speed. Answers are the same; times are from a test bench.
+
+- **`search_events` has only the matching events expanded** (#234, #235): 0.3 s instead of 7 s over ten calendars.
+- **Calendars and accounts are read side by side** (#212, #220). `list_calendars` takes 0.14 s instead of 1.6 s with two accounts, one of them 120 ms away, and `get_free_busy` and `find_free_slots` about a third of the time. At most three calendars are read at once, and one at a time on a server that refuses more.
+- **Long listings no longer slow down with every event** (#211, #219, #236, #237). The file that remembers where events are stored is written once per listing instead of once per event, and times are formatted about ten times faster. Listing three months no longer runs out of memory at 256 MB.
+- **`import_ics` reads the saved events back together** (#213, #222): 3.0 s instead of 10.1 s for 20 events. They are still written one at a time.
+- **Old repeating events no longer slow down every listing** (#229, #233) on servers that return their rule instead of their dates.
+- Requires `@miguelarios/pim-core` 2.3.1.
+
 ## 4.1.0 (2026-12-21)
 
 - **Deleting a recurring event lets the user choose how much goes** (#198, #204). With an `occurrenceDate`, `delete_event` with span `all` or `future` now asks *Delete which?* with these answers: *Just this one (date)*, *This and all later ones*, *The entire series* and *Cancel*. The span the agent passed is pre-selected. *This and all later ones* is left out when it would be the whole series, or when the series repeats only by RDATE. Span `this` still excludes one occurrence without asking. Span `all` without an occurrence still asks yes/no about the whole series. Requires `@miguelarios/pim-core` 2.3.0.

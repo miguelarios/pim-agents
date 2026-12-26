@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.4 (2026-12-25)
+
+Speed. Times are from a test bench.
+
+- **`get_contact` looks up the one contact** (#214, #223) instead of downloading every address book: 0.2 s instead of 4.1 s with 12,000 contacts. If two cards in one book share a UID, which the standard forbids, the one stored under that UID is now returned instead of a conflict error.
+- **Moving, copying and grouping contacts reads only the contacts named** (#226, #228): 44 ms instead of 4.3 s to move one with 12,000 contacts.
+- **An address book is downloaded again only when it changed** (#215, #224). Every call asks the server for the version of every contact, and kept contacts are used only if all match. New optional `CARDDAV_BOOK_CACHE=off` turns this off.
+- Requires `@miguelarios/pim-core` 2.3.1.
+
 ## 1.1.3 (2026-12-21)
 
 - **Delete confirmations read as plain questions** (#198, #202). `delete_contact` names the contact without its UID, and every answer is labelled with its action ("Delete it?", "Delete the group?") instead of "Set to true to proceed with this irreversible operation.". Comes from `@miguelarios/pim-core` 2.2.0, now required.
