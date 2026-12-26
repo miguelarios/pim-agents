@@ -303,7 +303,7 @@ describe("ImapPool", () => {
   it("logs an unused connection out before imapflow's own timeout", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await readInbox();
-    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    await vi.advanceTimersByTimeAsync(110_000);
     vi.useRealTimers();
     await vi.waitFor(() => expect(server.sockets.size).toBe(0));
     expect(server.commands("LOGOUT")).toHaveLength(1);

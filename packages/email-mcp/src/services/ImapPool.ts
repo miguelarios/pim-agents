@@ -25,10 +25,10 @@ import { PimError } from "@miguelarios/pim-core";
 import type { ImapFlow } from "imapflow";
 
 /**
- * How long an unused connection is kept. Under imapflow's own 5-minute socket
- * timeout, and well under the 30 minutes RFC 3501 has servers allow.
+ * How long an unused connection is kept. Under the socket timeout in
+ * `IMAP_TIMEOUTS`, which would otherwise cut it off instead of logging it out.
  */
-const IDLE_MS = 4 * 60_000;
+const IDLE_MS = 110_000;
 /**
  * How late an answer may be before a new connection is started alongside, as a
  * share of what logging in took on this connection. Logging in is some ten

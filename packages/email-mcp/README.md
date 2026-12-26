@@ -52,7 +52,7 @@ Optional env vars: `IMAP_PORT` (default 993), `IMAP_SECURE` (default true), `SMT
   `archive_email` given a `query` asks the user to confirm, naming the count. Defaults to
   `50`; `0` asks for every query that matches anything. Explicit `uids` are never gated.
 - `IMAP_POOL_SIZE` — logged-in IMAP connections kept open between calls, so that reading does
-  not spend its time logging in. Defaults to `3`; an unused one is closed after 4 minutes.
+  not spend its time logging in. Defaults to `3`; an unused one is closed after about 2 minutes.
   Tools that change mail or folders still open their own connection each time. Lower it if the
   server says you have too many connections (other mail clients count towards the same limit).
   `0` logs in and out on every call.

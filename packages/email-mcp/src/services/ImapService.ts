@@ -12,6 +12,7 @@ import { uidSort } from "../imapSort.js";
 import { type SearchParams, buildSearchCriteria, criteriaForServer } from "../search.js";
 import { uidSets } from "../uidSet.js";
 import { ImapPool } from "./ImapPool.js";
+import { IMAP_TIMEOUTS, guardConnection, outcomeUnknown } from "./imapConnection.js";
 import { toImapError } from "./imapErrors.js";
 
 export interface EmailSummary {
@@ -209,7 +210,10 @@ export class ImapService {
   private timezone: string;
   private pool: ImapPool;
 
-  constructor(config: EmailConfig) {
+  constructor(
+    config: EmailConfig,
+    private timeouts = IMAP_TIMEOUTS,
+  ) {
     this.config = config;
     this.timezone = getTimezone();
     this.pool = new ImapPool(
@@ -226,7 +230,7 @@ export class ImapService {
   }
 
   private createClient(options: { disableAutoIdle?: boolean } = {}): ImapFlow {
-    return new ImapFlow({
+    const client = new ImapFlow({
       host: this.config.imap.host,
       port: this.config.imap.port,
       secure: this.config.imap.secure,
@@ -235,8 +239,10 @@ export class ImapService {
         pass: this.config.imap.pass,
       },
       logger: false,
+      ...this.timeouts,
       ...options,
     });
+    return guardConnection(client, this.timeouts.socketTimeout);
   }
 
   /** One message's BODYSTRUCTURE node for `partId`, on an open, locked client. */
@@ -524,7 +530,9 @@ export class ImapService {
             let folderLock: { release: () => void };
             try {
               folderLock = await client.getMailboxLock(folder);
-            } catch {
+            } catch (error) {
+              // A lost connection fails every folder, not this one.
+              if (client.usable === false) throw error;
               continue;
             }
             try {
@@ -713,7 +721,15 @@ export class ImapService {
     if (!client.capabilities.has("MOVE")) {
       const copied = await client.messageCopy(uidRange, destination, { uid: true });
       if (!copied) throw await this.refusedTransfer(client, "Move", destination);
-      await client.messageDelete(uidRange, { uid: true });
+      try {
+        await client.messageDelete(uidRange, { uid: true });
+      } catch (error) {
+        // Moving again would copy them a second time.
+        throw outcomeUnknown(
+          toImapError(error),
+          `Copied to ${destination}, but the originals may not have been deleted.`,
+        );
+      }
       return;
     }
     const moved = await client.messageMove(uidRange, destination, { uid: true });
@@ -1182,7 +1198,8 @@ export class ImapService {
             storableFlags(client, flags),
           );
           return {
-            uid: replacedUid ?? (await findByMessageId(client, messageId, uid)),
+            // The swap is done, so failing to learn the UID is not a failure.
+            uid: replacedUid ?? (await findByMessageId(client, messageId, uid).catch(() => null)),
             previousRemoved: true,
             atomic: true,
           };
