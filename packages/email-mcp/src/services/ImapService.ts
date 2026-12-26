@@ -11,6 +11,7 @@ import { type Attachment, simpleParser } from "mailparser";
 import { uidSort } from "../imapSort.js";
 import { type SearchParams, buildSearchCriteria, criteriaForServer } from "../search.js";
 import { uidSets } from "../uidSet.js";
+import { ImapPool } from "./ImapPool.js";
 import { IMAP_TIMEOUTS, guardConnection, outcomeUnknown } from "./imapConnection.js";
 import { toImapError } from "./imapErrors.js";
 
@@ -189,9 +190,25 @@ export interface SearchOptions {
   sortOrder?: "asc" | "desc";
 }
 
+/** Unused connections kept open for later reads, unless `IMAP_POOL_SIZE` says otherwise. */
+const DEFAULT_POOL_SIZE = 3;
+
+/**
+ * `0` makes every read log in for itself; an unparseable value falls back to
+ * the default. Low by default because servers cap connections per user, shared
+ * with every other mail client the user runs.
+ */
+function poolSize(): number {
+  const raw = process.env.IMAP_POOL_SIZE;
+  if (raw === undefined || raw.trim() === "") return DEFAULT_POOL_SIZE;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : DEFAULT_POOL_SIZE;
+}
+
 export class ImapService {
   private config: EmailConfig;
   private timezone: string;
+  private pool: ImapPool;
 
   constructor(
     config: EmailConfig,
@@ -199,9 +216,20 @@ export class ImapService {
   ) {
     this.config = config;
     this.timezone = getTimezone();
+    this.pool = new ImapPool(
+      // A kept connection gets a new SELECT when it is next used, so IDLE would
+      // tell it nothing, and leaving IDLE costs a round trip.
+      () => this.createClient({ disableAutoIdle: true }),
+      poolSize(),
+    );
   }
 
-  private createClient(): ImapFlow {
+  /** Closes the connections kept for later reads, at shutdown. */
+  close(): void {
+    this.pool.close();
+  }
+
+  private createClient(options: { disableAutoIdle?: boolean } = {}): ImapFlow {
     const client = new ImapFlow({
       host: this.config.imap.host,
       port: this.config.imap.port,
@@ -212,6 +240,7 @@ export class ImapService {
       },
       logger: false,
       ...this.timeouts,
+      ...options,
     });
     return guardConnection(client, this.timeouts.socketTimeout);
   }
@@ -228,19 +257,17 @@ export class ImapService {
   }
 
   async listFolders(): Promise<FolderInfo[]> {
-    const client = this.createClient();
     try {
-      await client.connect();
-      const mailboxes = await client.list();
-      return mailboxes.map((mb) => ({
-        path: mb.path,
-        specialUse: mb.specialUse || undefined,
-        delimiter: mb.delimiter,
-      }));
+      return await this.pool.read(undefined, async (client) => {
+        const mailboxes = await client.list();
+        return mailboxes.map((mb) => ({
+          path: mb.path,
+          specialUse: mb.specialUse || undefined,
+          delimiter: mb.delimiter,
+        }));
+      });
     } catch (error) {
       throw toImapError(error);
-    } finally {
-      await client.logout().catch(() => {});
     }
   }
 
@@ -249,56 +276,54 @@ export class ImapService {
     params: SearchParams = {},
     options: SearchOptions = {},
   ): Promise<EmailSummary[]> {
-    const client = this.createClient();
     const built = buildSearchCriteria(params, this.timezone);
     try {
-      await client.connect();
-      const criteria = criteriaForServer(built, client.capabilities.has("WITHIN"), this.timezone);
-      const lock = await client.getMailboxLock(folder);
-      try {
-        const offset = options.offset ?? 0;
-        const limit = options.limit ?? 50;
-        const sortBy = options.sortBy ?? "date";
-        const sortOrder = options.sortOrder ?? "desc";
+      return await this.pool.read(folder, async (client) => {
+        const criteria = criteriaForServer(built, client.capabilities.has("WITHIN"), this.timezone);
+        const lock = await client.getMailboxLock(folder);
+        try {
+          const offset = options.offset ?? 0;
+          const limit = options.limit ?? 50;
+          const sortBy = options.sortBy ?? "date";
+          const sortOrder = options.sortOrder ?? "desc";
 
-        // Preferred path: the server orders the whole result set, so the page
-        // is exact however large the folder is, and only that page's envelopes
-        // come across the wire. Returns null on a server without SORT, or one
-        // that rejects the command, and the client-side path below takes over.
-        const sorted = await this.sortedUids(client, criteria, sortBy, sortOrder);
-        if (sorted) {
-          const page = sorted.slice(offset, offset + limit);
-          if (page.length === 0) return [];
-          const summaries = await this.fetchSummaries(client, page);
-          // FETCH streams in sequence order, not in the order of the UID set
-          // it was given, so the server's ordering has to be reapplied.
-          const rank = new Map(page.map((uid, index) => [uid, index]));
-          return summaries.sort((a, b) => (rank.get(a.uid) ?? 0) - (rank.get(b.uid) ?? 0));
+          // Preferred path: the server orders the whole result set, so the page
+          // is exact however large the folder is, and only that page's envelopes
+          // come across the wire. Returns null on a server without SORT, or one
+          // that rejects the command, and the client-side path below takes over.
+          const sorted = await this.sortedUids(client, criteria, sortBy, sortOrder);
+          if (sorted) {
+            const page = sorted.slice(offset, offset + limit);
+            if (page.length === 0) return [];
+            const summaries = await this.fetchSummaries(client, page);
+            // FETCH streams in sequence order, not in the order of the UID set
+            // it was given, so the server's ordering has to be reapplied.
+            const rank = new Map(page.map((uid, index) => [uid, index]));
+            return summaries.sort((a, b) => (rank.get(a.uid) ?? 0) - (rank.get(b.uid) ?? 0));
+          }
+
+          const uids = await this.searchUids(client, criteria);
+
+          if (uids.length === 0) return [];
+
+          if (uids.length <= 1000) {
+            // Tier 1: fetch all envelopes, sort, paginate
+            const allSummaries = await this.fetchSummaries(client, uids);
+            allSummaries.sort((a, b) => compareSummaries(a, b, sortBy, sortOrder));
+            return allSummaries.slice(offset, offset + limit);
+          }
+          // Tier 2: reverse UIDs (approximate newest-first), slice, fetch, sort page
+          // Note: for non-date sortBy, sort is best-effort (within page only)
+          uids.reverse();
+          const fetchUids = uids.slice(offset, offset + limit);
+          const summaries = await this.fetchSummaries(client, fetchUids);
+          return summaries.sort((a, b) => compareSummaries(a, b, sortBy, sortOrder));
+        } finally {
+          lock.release();
         }
-
-        const uids = await this.searchUids(client, criteria);
-
-        if (uids.length === 0) return [];
-
-        if (uids.length <= 1000) {
-          // Tier 1: fetch all envelopes, sort, paginate
-          const allSummaries = await this.fetchSummaries(client, uids);
-          allSummaries.sort((a, b) => compareSummaries(a, b, sortBy, sortOrder));
-          return allSummaries.slice(offset, offset + limit);
-        }
-        // Tier 2: reverse UIDs (approximate newest-first), slice, fetch, sort page
-        // Note: for non-date sortBy, sort is best-effort (within page only)
-        uids.reverse();
-        const fetchUids = uids.slice(offset, offset + limit);
-        const summaries = await this.fetchSummaries(client, fetchUids);
-        return summaries.sort((a, b) => compareSummaries(a, b, sortBy, sortOrder));
-      } finally {
-        lock.release();
-      }
+      });
     } catch (error) {
       throw toImapError(error, folder);
-    } finally {
-      await client.logout().catch(() => {});
     }
   }
 
@@ -340,33 +365,31 @@ export class ImapService {
     params: SearchParams,
     sampleSize = 0,
   ): Promise<{ uids: number[]; sample: EmailSummary[] }> {
-    const client = this.createClient();
     const built = buildSearchCriteria(params, this.timezone);
     try {
-      await client.connect();
-      const criteria = criteriaForServer(built, client.capabilities.has("WITHIN"), this.timezone);
-      const lock = await client.getMailboxLock(folder);
-      try {
-        const uids = (await this.searchUids(client, criteria)).sort((a, b) => a - b);
-        if (sampleSize <= 0 || uids.length === 0) return { uids, sample: [] };
+      return await this.pool.read(folder, async (client) => {
+        const criteria = criteriaForServer(built, client.capabilities.has("WITHIN"), this.timezone);
+        const lock = await client.getMailboxLock(folder);
+        try {
+          const uids = (await this.searchUids(client, criteria)).sort((a, b) => a - b);
+          if (sampleSize <= 0 || uids.length === 0) return { uids, sample: [] };
 
-        // Newest first, by the server's date order where it has SORT, and by
-        // UID (arrival order) where it does not.
-        const ordered =
-          (await this.sortedUids(client, criteria, "date", "desc")) ?? [...uids].reverse();
-        const page = ordered.slice(0, sampleSize);
-        const rank = new Map(page.map((uid, index) => [uid, index]));
-        const sample = (await this.fetchSummaries(client, page)).sort(
-          (a, b) => (rank.get(a.uid) ?? 0) - (rank.get(b.uid) ?? 0),
-        );
-        return { uids, sample };
-      } finally {
-        lock.release();
-      }
+          // Newest first, by the server's date order where it has SORT, and by
+          // UID (arrival order) where it does not.
+          const ordered =
+            (await this.sortedUids(client, criteria, "date", "desc")) ?? [...uids].reverse();
+          const page = ordered.slice(0, sampleSize);
+          const rank = new Map(page.map((uid, index) => [uid, index]));
+          const sample = (await this.fetchSummaries(client, page)).sort(
+            (a, b) => (rank.get(a.uid) ?? 0) - (rank.get(b.uid) ?? 0),
+          );
+          return { uids, sample };
+        } finally {
+          lock.release();
+        }
+      });
     } catch (error) {
       throw toImapError(error, folder);
-    } finally {
-      await client.logout().catch(() => {});
     }
   }
 
@@ -412,6 +435,7 @@ export class ImapService {
       },
       { uid: true },
     )) {
+      if (isFlagUpdate(msg)) continue;
       summaries.push(this.toSummary(msg));
     }
     return summaries;
@@ -455,168 +479,164 @@ export class ImapService {
    * no way to issue it.
    */
   async fetchThread(anchorFolder: string, uid: number, folders: string[]): Promise<ThreadResult> {
-    const client = this.createClient();
     try {
-      await client.connect();
-
-      let rootMessageId: string | null;
-      let threadId: string | undefined;
-      const lock = await client.getMailboxLock(anchorFolder);
-      try {
-        const anchor = await client.fetchOne(
-          String(uid),
-          { envelope: true, threadId: true, headers: ["references", "in-reply-to"], uid: true },
-          { uid: true },
-        );
-        if (!anchor) {
-          throw new EmailError(`Email UID ${uid} not found`, ErrorCode.EMAIL_NOT_FOUND, uid);
-        }
-        threadId = anchor.threadId;
-        // References[0] is the root. Falling back to In-Reply-To matters:
-        // plenty of mailers send a reply with In-Reply-To and no References
-        // at all, and anchoring on one of those would otherwise make the
-        // reply its own root and lose every ancestor.
-        const references = parseMessageIdHeader(anchor.headers, "references");
-        const inReplyTo = parseMessageIdHeader(anchor.headers, "in-reply-to");
-        rootMessageId = references[0] ?? inReplyTo[0] ?? anchor.envelope?.messageId ?? null;
-      } finally {
-        lock.release();
-      }
-
-      const criteria = threadId
-        ? { threadId }
-        : rootMessageId
-          ? {
-              // In-Reply-To as well as References: a reply that cites the root
-              // only through In-Reply-To is still part of the conversation.
-              or: [
-                { header: { "message-id": rootMessageId } },
-                { header: { references: rootMessageId } },
-                { header: { "in-reply-to": rootMessageId } },
-              ],
-            }
-          : undefined;
-
-      const found: ThreadMessage[] = [];
-      if (criteria) {
-        for (const folder of folders) {
-          // Only the SELECT is forgiving. A folder that cannot be opened —
-          // renamed, or never existed — is skipped, since a partial thread is
-          // more use than none and the caller chose the list. A failure in the
-          // search or the fetch is a different thing entirely, and must not be
-          // swallowed into a `count: 0` that reads like an empty thread.
-          let folderLock: { release: () => void };
-          try {
-            folderLock = await client.getMailboxLock(folder);
-          } catch (error) {
-            // A lost connection fails every folder, not this one.
-            if (client.usable === false) throw error;
-            continue;
+      return await this.pool.read(anchorFolder, async (client) => {
+        let rootMessageId: string | null;
+        let threadId: string | undefined;
+        const lock = await client.getMailboxLock(anchorFolder);
+        try {
+          const anchor = await client.fetchOne(
+            String(uid),
+            { envelope: true, threadId: true, headers: ["references", "in-reply-to"], uid: true },
+            { uid: true },
+          );
+          if (!anchor) {
+            throw new EmailError(`Email UID ${uid} not found`, ErrorCode.EMAIL_NOT_FOUND, uid);
           }
-          try {
-            const uids = (await client.search(criteria as any, { uid: true })) || [];
-            if (uids.length === 0) continue;
-            for await (const msg of client.fetch(
-              uids.join(","),
-              { envelope: true, flags: true, bodyStructure: true, uid: true },
-              { uid: true },
-            )) {
-              found.push({ ...this.toSummary(msg), folder });
+          threadId = anchor.threadId;
+          // References[0] is the root. Falling back to In-Reply-To matters:
+          // plenty of mailers send a reply with In-Reply-To and no References
+          // at all, and anchoring on one of those would otherwise make the
+          // reply its own root and lose every ancestor.
+          const references = parseMessageIdHeader(anchor.headers, "references");
+          const inReplyTo = parseMessageIdHeader(anchor.headers, "in-reply-to");
+          rootMessageId = references[0] ?? inReplyTo[0] ?? anchor.envelope?.messageId ?? null;
+        } finally {
+          lock.release();
+        }
+
+        const criteria = threadId
+          ? { threadId }
+          : rootMessageId
+            ? {
+                // In-Reply-To as well as References: a reply that cites the root
+                // only through In-Reply-To is still part of the conversation.
+                or: [
+                  { header: { "message-id": rootMessageId } },
+                  { header: { references: rootMessageId } },
+                  { header: { "in-reply-to": rootMessageId } },
+                ],
+              }
+            : undefined;
+
+        const found: ThreadMessage[] = [];
+        if (criteria) {
+          for (const folder of folders) {
+            // Only the SELECT is forgiving. A folder that cannot be opened —
+            // renamed, or never existed — is skipped, since a partial thread is
+            // more use than none and the caller chose the list. A failure in the
+            // search or the fetch is a different thing entirely, and must not be
+            // swallowed into a `count: 0` that reads like an empty thread.
+            let folderLock: { release: () => void };
+            try {
+              folderLock = await client.getMailboxLock(folder);
+            } catch (error) {
+              // A lost connection fails every folder, not this one.
+              if (client.usable === false) throw error;
+              continue;
             }
-          } finally {
-            folderLock.release();
+            try {
+              const uids = (await client.search(criteria as any, { uid: true })) || [];
+              if (uids.length === 0) continue;
+              for await (const msg of client.fetch(
+                uids.join(","),
+                { envelope: true, flags: true, bodyStructure: true, uid: true },
+                { uid: true },
+              )) {
+                if (isFlagUpdate(msg)) continue;
+                found.push({ ...this.toSummary(msg), folder });
+              }
+            } finally {
+              folderLock.release();
+            }
           }
         }
-      }
 
-      // The same message filed in two folders is one message in a conversation.
-      // Message-ID is the identity; a message without one keeps its own row,
-      // since there is nothing to match it against.
-      const seen = new Set<string>();
-      const messages = found.filter((msg) => {
-        if (!msg.messageId) return true;
-        if (seen.has(msg.messageId)) return false;
-        seen.add(msg.messageId);
-        return true;
-      });
-      messages.sort((a, b) => {
-        const at = new Date(a.date).getTime();
-        const bt = new Date(b.date).getTime();
-        return (Number.isNaN(at) ? 0 : at) - (Number.isNaN(bt) ? 0 : bt);
-      });
+        // The same message filed in two folders is one message in a conversation.
+        // Message-ID is the identity; a message without one keeps its own row,
+        // since there is nothing to match it against.
+        const seen = new Set<string>();
+        const messages = found.filter((msg) => {
+          if (!msg.messageId) return true;
+          if (seen.has(msg.messageId)) return false;
+          seen.add(msg.messageId);
+          return true;
+        });
+        messages.sort((a, b) => {
+          const at = new Date(a.date).getTime();
+          const bt = new Date(b.date).getTime();
+          return (Number.isNaN(at) ? 0 : at) - (Number.isNaN(bt) ? 0 : bt);
+        });
 
-      return { rootMessageId, messages };
+        return { rootMessageId, messages };
+      });
     } catch (error) {
       if (error instanceof EmailError) throw error;
       throw toImapError(error, anchorFolder);
-    } finally {
-      await client.logout().catch(() => {});
     }
   }
 
   async fetchEmail(folder: string, uid: number): Promise<EmailFull> {
-    const client = this.createClient();
     try {
-      await client.connect();
-      const lock = await client.getMailboxLock(folder);
-      try {
-        const fetchResult = await client.fetchOne(
-          String(uid),
-          { source: true, bodyStructure: true, flags: true },
-          { uid: true },
-        );
-        if (!fetchResult || !fetchResult.source) {
-          throw new EmailError(`Email UID ${uid} not found`, ErrorCode.EMAIL_NOT_FOUND, uid);
-        }
+      return await this.pool.read(folder, async (client) => {
+        const lock = await client.getMailboxLock(folder);
+        try {
+          const fetchResult = await client.fetchOne(
+            String(uid),
+            { source: true, bodyStructure: true, flags: true },
+            { uid: true },
+          );
+          if (!fetchResult || !fetchResult.source) {
+            throw new EmailError(`Email UID ${uid} not found`, ErrorCode.EMAIL_NOT_FOUND, uid);
+          }
 
-        const parsed = await simpleParser(fetchResult.source);
-        const replyTo = addressList(parsed.replyTo);
-        const bcc = addressList(parsed.bcc);
-        const attachmentParts = collectAttachmentParts(fetchResult.bodyStructure);
-        const calendarParts = buildCalendarParts(attachmentParts, parsed.attachments ?? []);
-        return {
-          uid,
-          messageId: parsed.messageId || "",
-          inReplyTo: parsed.inReplyTo || null,
-          references: parsed.references
-            ? Array.isArray(parsed.references)
-              ? parsed.references
-              : [parsed.references]
-            : [],
-          subject: parsed.subject || "",
-          from: parsed.from?.value?.[0]
-            ? {
-                name: parsed.from.value[0].name,
-                address: parsed.from.value[0].address || "",
-              }
-            : { address: "unknown" },
-          to: addressList(parsed.to),
-          cc: addressList(parsed.cc),
-          // Omitted rather than empty: the schema marks both optional, and
-          // "no Reply-To header" should not read as "Reply-To: nobody".
-          ...(replyTo.length > 0 ? { replyTo } : {}),
-          ...(bcc.length > 0 ? { bcc } : {}),
-          date: parsed.date ? formatInTimezone(parsed.date.toISOString(), this.timezone) : "",
-          flags: [...(fetchResult.flags ?? [])],
-          hasAttachments: attachmentParts.length > 0,
-          textBody: parsed.text || undefined,
-          htmlBody: parsed.html || undefined,
-          attachments: attachmentParts.map((att, index) => ({
-            filename: att.filename || `attachment-${index}`,
-            contentType: att.contentType,
-            size: att.size,
-            partId: att.part,
-          })),
-          ...(calendarParts.length > 0 ? { calendarParts } : {}),
-        };
-      } finally {
-        lock.release();
-      }
+          const parsed = await simpleParser(fetchResult.source);
+          const replyTo = addressList(parsed.replyTo);
+          const bcc = addressList(parsed.bcc);
+          const attachmentParts = collectAttachmentParts(fetchResult.bodyStructure);
+          const calendarParts = buildCalendarParts(attachmentParts, parsed.attachments ?? []);
+          return {
+            uid,
+            messageId: parsed.messageId || "",
+            inReplyTo: parsed.inReplyTo || null,
+            references: parsed.references
+              ? Array.isArray(parsed.references)
+                ? parsed.references
+                : [parsed.references]
+              : [],
+            subject: parsed.subject || "",
+            from: parsed.from?.value?.[0]
+              ? {
+                  name: parsed.from.value[0].name,
+                  address: parsed.from.value[0].address || "",
+                }
+              : { address: "unknown" },
+            to: addressList(parsed.to),
+            cc: addressList(parsed.cc),
+            // Omitted rather than empty: the schema marks both optional, and
+            // "no Reply-To header" should not read as "Reply-To: nobody".
+            ...(replyTo.length > 0 ? { replyTo } : {}),
+            ...(bcc.length > 0 ? { bcc } : {}),
+            date: parsed.date ? formatInTimezone(parsed.date.toISOString(), this.timezone) : "",
+            flags: [...(fetchResult.flags ?? [])],
+            hasAttachments: attachmentParts.length > 0,
+            textBody: parsed.text || undefined,
+            htmlBody: parsed.html || undefined,
+            attachments: attachmentParts.map((att, index) => ({
+              filename: att.filename || `attachment-${index}`,
+              contentType: att.contentType,
+              size: att.size,
+              partId: att.part,
+            })),
+            ...(calendarParts.length > 0 ? { calendarParts } : {}),
+          };
+        } finally {
+          lock.release();
+        }
+      });
     } catch (error) {
       if (error instanceof EmailError) throw error;
       throw toImapError(error, folder);
-    } finally {
-      await client.logout().catch(() => {});
     }
   }
 
@@ -627,42 +647,40 @@ export class ImapService {
     uid: number,
     maxBytes?: number,
   ): Promise<string | RawEmailResult> {
-    const client = this.createClient();
     try {
-      await client.connect();
-      const lock = await client.getMailboxLock(folder);
-      try {
-        if (maxBytes !== undefined) {
-          // RFC822.SIZE is a single cheap FETCH item, so an oversized message
-          // is identified without pulling its body across the wire at all.
-          const stat = await client.fetchOne(String(uid), { size: true }, { uid: true });
-          if (!stat) {
+      return await this.pool.read(folder, async (client) => {
+        const lock = await client.getMailboxLock(folder);
+        try {
+          if (maxBytes !== undefined) {
+            // RFC822.SIZE is a single cheap FETCH item, so an oversized message
+            // is identified without pulling its body across the wire at all.
+            const stat = await client.fetchOne(String(uid), { size: true }, { uid: true });
+            if (!stat) {
+              throw new EmailError(`Email UID ${uid} not found`, ErrorCode.EMAIL_NOT_FOUND, uid);
+            }
+            if (typeof stat.size === "number" && stat.size > maxBytes) {
+              return { size: stat.size, oversized: true };
+            }
+          }
+
+          const fetchResult = await client.fetchOne(String(uid), { source: true }, { uid: true });
+          if (!fetchResult || !fetchResult.source) {
             throw new EmailError(`Email UID ${uid} not found`, ErrorCode.EMAIL_NOT_FOUND, uid);
           }
-          if (typeof stat.size === "number" && stat.size > maxBytes) {
-            return { size: stat.size, oversized: true };
-          }
+          const source = fetchResult.source.toString();
+          if (maxBytes === undefined) return source;
+          // A server that withheld RFC822.SIZE is still held to the ceiling, just
+          // after the fetch rather than before it.
+          return source.length > maxBytes
+            ? { size: source.length, oversized: true }
+            : { size: source.length, oversized: false, source };
+        } finally {
+          lock.release();
         }
-
-        const fetchResult = await client.fetchOne(String(uid), { source: true }, { uid: true });
-        if (!fetchResult || !fetchResult.source) {
-          throw new EmailError(`Email UID ${uid} not found`, ErrorCode.EMAIL_NOT_FOUND, uid);
-        }
-        const source = fetchResult.source.toString();
-        if (maxBytes === undefined) return source;
-        // A server that withheld RFC822.SIZE is still held to the ceiling, just
-        // after the fetch rather than before it.
-        return source.length > maxBytes
-          ? { size: source.length, oversized: true }
-          : { size: source.length, oversized: false, source };
-      } finally {
-        lock.release();
-      }
+      });
     } catch (error) {
       if (error instanceof EmailError) throw error;
       throw toImapError(error, folder);
-    } finally {
-      await client.logout().catch(() => {});
     }
   }
 
@@ -891,6 +909,9 @@ export class ImapService {
    * the folder ended up.
    */
   async renameFolder(path: string, newPath: string): Promise<{ path: string; newPath: string }> {
+    // A server may refuse this while another session has the folder open
+    // (RFC 2180 §3), so none of the kept connections may be that session.
+    this.pool.closeIdle();
     const client = this.createClient();
     try {
       await client.connect();
@@ -912,6 +933,8 @@ export class ImapService {
   }
 
   async deleteFolder(path: string): Promise<void> {
+    // As in renameFolder: no kept connection may have the folder open.
+    this.pool.closeIdle();
     const client = this.createClient();
     try {
       await client.connect();
@@ -942,72 +965,70 @@ export class ImapService {
     partId: string,
     maxBytes?: number,
   ): Promise<AttachmentDownload> {
-    const client = this.createClient();
     try {
-      await client.connect();
-      const lock = await client.getMailboxLock(folder);
-      try {
-        // imapflow's download meta.expectedSize is the whole message's
-        // RFC822.SIZE, not this part's (#131), so it says nothing about
-        // whether the attachment fits. The part's own size is in BODYSTRUCTURE,
-        // which is one cheap FETCH and only worth it when there is a ceiling.
-        if (maxBytes !== undefined) {
-          const node = await this.findBodyPart(client, uid, partId);
-          const estimate = node ? decodedSizeLowerBound(node) : undefined;
-          if (node && estimate !== undefined && estimate > maxBytes) {
-            // Over the ceiling before a byte of the body is read, which is
-            // precisely the transfer this ceiling exists to avoid.
-            return {
-              filename: partFilename(node) || `attachment-${partId}`,
-              contentType: node.type || "application/octet-stream",
-              size: estimate,
-              oversized: true,
-            };
+      return await this.pool.read(folder, async (client) => {
+        const lock = await client.getMailboxLock(folder);
+        try {
+          // imapflow's download meta.expectedSize is the whole message's
+          // RFC822.SIZE, not this part's (#131), so it says nothing about
+          // whether the attachment fits. The part's own size is in BODYSTRUCTURE,
+          // which is one cheap FETCH and only worth it when there is a ceiling.
+          if (maxBytes !== undefined) {
+            const node = await this.findBodyPart(client, uid, partId);
+            const estimate = node ? decodedSizeLowerBound(node) : undefined;
+            if (node && estimate !== undefined && estimate > maxBytes) {
+              // Over the ceiling before a byte of the body is read, which is
+              // precisely the transfer this ceiling exists to avoid.
+              return {
+                filename: partFilename(node) || `attachment-${partId}`,
+                contentType: node.type || "application/octet-stream",
+                size: estimate,
+                oversized: true,
+              };
+            }
           }
-        }
 
-        // With a ceiling, imapflow's own limiter (on the decoded stream) stops
-        // fetching once one byte past it has arrived. Transfer can overshoot by
-        // up to one FETCH chunk, but the buffer never holds more than
-        // maxBytes + 1 bytes, and a part with no usable size is still refused.
-        const { meta, content } = await client.download(
-          String(uid),
-          partId,
-          maxBytes === undefined ? { uid: true } : { uid: true, maxBytes: maxBytes + 1 },
-        );
-        if (!content) {
-          throw new EmailError(
-            `Attachment ${partId} not found for email ${uid}`,
-            ErrorCode.ATTACHMENT_NOT_FOUND,
-            uid,
+          // With a ceiling, imapflow's own limiter (on the decoded stream) stops
+          // fetching once one byte past it has arrived. Transfer can overshoot by
+          // up to one FETCH chunk, but the buffer never holds more than
+          // maxBytes + 1 bytes, and a part with no usable size is still refused.
+          const { meta, content } = await client.download(
+            String(uid),
+            partId,
+            maxBytes === undefined ? { uid: true } : { uid: true, maxBytes: maxBytes + 1 },
           );
-        }
+          if (!content) {
+            throw new EmailError(
+              `Attachment ${partId} not found for email ${uid}`,
+              ErrorCode.ATTACHMENT_NOT_FOUND,
+              uid,
+            );
+          }
 
-        const attachment = {
-          filename: meta.filename || `attachment-${partId}`,
-          contentType: meta.contentType || "application/octet-stream",
-        };
+          const attachment = {
+            filename: meta.filename || `attachment-${partId}`,
+            contentType: meta.contentType || "application/octet-stream",
+          };
 
-        const chunks: Buffer[] = [];
-        for await (const chunk of content) {
-          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-        }
-        const buffer = Buffer.concat(chunks);
-        const size = buffer.length;
+          const chunks: Buffer[] = [];
+          for await (const chunk of content) {
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          }
+          const buffer = Buffer.concat(chunks);
+          const size = buffer.length;
 
-        if (maxBytes !== undefined && size > maxBytes) {
-          // The limiter cut the stream, so the true size is only known to be larger.
-          return { ...attachment, size, oversized: true, sizeIsLowerBound: true };
+          if (maxBytes !== undefined && size > maxBytes) {
+            // The limiter cut the stream, so the true size is only known to be larger.
+            return { ...attachment, size, oversized: true, sizeIsLowerBound: true };
+          }
+          return { ...attachment, size, oversized: false, content: buffer };
+        } finally {
+          lock.release();
         }
-        return { ...attachment, size, oversized: false, content: buffer };
-      } finally {
-        lock.release();
-      }
+      });
     } catch (error) {
       if (error instanceof EmailError) throw error;
       throw toImapError(error, folder);
-    } finally {
-      await client.logout().catch(() => {});
     }
   }
 
@@ -1029,37 +1050,35 @@ export class ImapService {
     const cached = this.specialUseCache.get(flag);
     if (cached) return cached;
 
-    const client = this.createClient();
     try {
-      await client.connect();
-      const mailboxes = await client.list();
+      return await this.pool.read(undefined, async (client) => {
+        const mailboxes = await client.list();
 
-      // Try special-use flag first
-      const byFlag = mailboxes.find((mb) => mb.specialUse === flag);
-      if (byFlag) {
-        this.specialUseCache.set(flag, byFlag.path);
-        return byFlag.path;
-      }
-
-      // Fallback to common names
-      const fallbacks = ImapService.FALLBACK_NAMES[flag] || [];
-      const paths = new Set(mailboxes.map((mb) => mb.path));
-      for (const name of fallbacks) {
-        if (paths.has(name)) {
-          this.specialUseCache.set(flag, name);
-          return name;
+        // Try special-use flag first
+        const byFlag = mailboxes.find((mb) => mb.specialUse === flag);
+        if (byFlag) {
+          this.specialUseCache.set(flag, byFlag.path);
+          return byFlag.path;
         }
-      }
 
-      throw new EmailError(
-        `FOLDER_NOT_FOUND: No folder found for ${flag}`,
-        ErrorCode.FOLDER_NOT_FOUND,
-      );
+        // Fallback to common names
+        const fallbacks = ImapService.FALLBACK_NAMES[flag] || [];
+        const paths = new Set(mailboxes.map((mb) => mb.path));
+        for (const name of fallbacks) {
+          if (paths.has(name)) {
+            this.specialUseCache.set(flag, name);
+            return name;
+          }
+        }
+
+        throw new EmailError(
+          `FOLDER_NOT_FOUND: No folder found for ${flag}`,
+          ErrorCode.FOLDER_NOT_FOUND,
+        );
+      });
     } catch (error) {
       if (error instanceof EmailError) throw error;
       throw toImapError(error);
-    } finally {
-      await client.logout().catch(() => {});
     }
   }
 
@@ -1082,60 +1101,56 @@ export class ImapService {
   }
 
   async fetchRawSource(folder: string, uid: number): Promise<Buffer> {
-    const client = this.createClient();
     try {
-      await client.connect();
-      const lock = await client.getMailboxLock(folder);
-      try {
-        const fetchResult = await client.fetchOne(String(uid), { source: true }, { uid: true });
-        if (!fetchResult || !fetchResult.source) {
-          throw new EmailError(`Email UID ${uid} not found`, ErrorCode.EMAIL_NOT_FOUND, uid);
+      return await this.pool.read(folder, async (client) => {
+        const lock = await client.getMailboxLock(folder);
+        try {
+          const fetchResult = await client.fetchOne(String(uid), { source: true }, { uid: true });
+          if (!fetchResult || !fetchResult.source) {
+            throw new EmailError(`Email UID ${uid} not found`, ErrorCode.EMAIL_NOT_FOUND, uid);
+          }
+          return Buffer.isBuffer(fetchResult.source)
+            ? fetchResult.source
+            : Buffer.from(fetchResult.source);
+        } finally {
+          lock.release();
         }
-        return Buffer.isBuffer(fetchResult.source)
-          ? fetchResult.source
-          : Buffer.from(fetchResult.source);
-      } finally {
-        lock.release();
-      }
+      });
     } catch (error) {
       if (error instanceof EmailError) throw error;
       throw toImapError(error, folder);
-    } finally {
-      await client.logout().catch(() => {});
     }
   }
 
   /** One message's raw source and flags, for update_draft. */
   async fetchDraft(folder: string, uid: number): Promise<DraftSource> {
-    const client = this.createClient();
     try {
-      await client.connect();
-      const lock = await client.getMailboxLock(folder);
-      try {
-        const fetched = await client.fetchOne(
-          String(uid),
-          { source: true, flags: true },
-          { uid: true },
-        );
-        if (!fetched || !fetched.source) {
-          throw new EmailError(
-            `Draft UID ${uid} not found in ${folder}`,
-            ErrorCode.EMAIL_NOT_FOUND,
-            uid,
+      return await this.pool.read(folder, async (client) => {
+        const lock = await client.getMailboxLock(folder);
+        try {
+          const fetched = await client.fetchOne(
+            String(uid),
+            { source: true, flags: true },
+            { uid: true },
           );
+          if (!fetched || !fetched.source) {
+            throw new EmailError(
+              `Draft UID ${uid} not found in ${folder}`,
+              ErrorCode.EMAIL_NOT_FOUND,
+              uid,
+            );
+          }
+          return {
+            source: Buffer.isBuffer(fetched.source) ? fetched.source : Buffer.from(fetched.source),
+            flags: [...(fetched.flags ?? [])],
+          };
+        } finally {
+          lock.release();
         }
-        return {
-          source: Buffer.isBuffer(fetched.source) ? fetched.source : Buffer.from(fetched.source),
-          flags: [...(fetched.flags ?? [])],
-        };
-      } finally {
-        lock.release();
-      }
+      });
     } catch (error) {
       if (error instanceof EmailError) throw error;
       throw toImapError(error, folder);
-    } finally {
-      await client.logout().catch(() => {});
     }
   }
 
@@ -1236,23 +1251,21 @@ export class ImapService {
   }
 
   async getFolderStatus(folder: string): Promise<{ total: number; unseen: number }> {
-    const client = this.createClient();
     try {
-      await client.connect();
-      const status = await client.status(folder, { messages: true, unseen: true });
-      // imapflow resolves `false` when STATUS is refused on a folder that does
-      // exist, such as a \Noselect parent; zeros would claim it is empty.
-      if (!status) {
-        throw new EmailError(
-          `The server refused STATUS on ${folder}; it may not hold messages (a parent-only folder).`,
-          ErrorCode.OPERATION_FAILED,
-        );
-      }
-      return { total: status.messages ?? 0, unseen: status.unseen ?? 0 };
+      return await this.pool.read(undefined, async (client) => {
+        const status = await client.status(folder, { messages: true, unseen: true });
+        // imapflow resolves `false` when STATUS is refused on a folder that does
+        // exist, such as a \Noselect parent; zeros would claim it is empty.
+        if (!status) {
+          throw new EmailError(
+            `The server refused STATUS on ${folder}; it may not hold messages (a parent-only folder).`,
+            ErrorCode.OPERATION_FAILED,
+          );
+        }
+        return { total: status.messages ?? 0, unseen: status.unseen ?? 0 };
+      });
     } catch (error) {
       throw toImapError(error, folder);
-    } finally {
-      await client.logout().catch(() => {});
     }
   }
 }
@@ -1309,6 +1322,15 @@ function compareSummaries(
       return direction * (aVal - bVal);
     }
   }
+}
+
+/**
+ * Whether a FETCH response is the server announcing another client's flag
+ * change (RFC 3501 §7.4.2) rather than answering ours. imapflow hands over
+ * both, but an answer to a UID FETCH always carries the UID.
+ */
+function isFlagUpdate(msg: { uid?: number }): boolean {
+  return msg.uid === undefined;
 }
 
 function hasAttachmentParts(bodyStructure: any): boolean {
