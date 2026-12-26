@@ -6,14 +6,15 @@ import {
   getTimezone,
   toPimError,
 } from "@miguelarios/pim-core";
-import { ImapFlow } from "imapflow";
-import { type Attachment, simpleParser } from "mailparser";
+import { type FetchMessageObject, ImapFlow } from "imapflow";
+import { type Attachment, type ParsedMail, simpleParser } from "mailparser";
 import { uidSort } from "../imapSort.js";
 import { type SearchParams, buildSearchCriteria, criteriaForServer } from "../search.js";
 import { uidSets } from "../uidSet.js";
 import { ImapPool } from "./ImapPool.js";
 import { IMAP_TIMEOUTS, guardConnection, outcomeUnknown } from "./imapConnection.js";
 import { toImapError } from "./imapErrors.js";
+import { parseWithoutAttachments } from "./partialSource.js";
 
 export interface EmailSummary {
   uid: number;
@@ -111,9 +112,12 @@ export interface AttachmentMeta {
 }
 
 /** The fields of an imapflow BODYSTRUCTURE node this module reads. */
-interface BodyPartNode {
+export interface BodyPartNode {
   part?: string;
   type?: string;
+  /** Content-ID, angle brackets included. */
+  id?: string;
+  disposition?: string;
   size?: number;
   encoding?: string;
   parameters?: Record<string, string>;
@@ -226,6 +230,13 @@ function poolSize(): number {
   const parsed = Number(raw);
   return Number.isInteger(parsed) && parsed >= 0 ? parsed : DEFAULT_POOL_SIZE;
 }
+
+/**
+ * How much of a message `fetchEmail` reads first. Nearly all mail fits, and so
+ * takes one round trip as it would if read whole. Below this size, reading the
+ * attachments too costs little more than the round trip that could avoid it.
+ */
+export const FIRST_SLICE_BYTES = 512 * 1024;
 
 export class ImapService {
   private config: EmailConfig;
@@ -598,6 +609,27 @@ export class ImapService {
     }
   }
 
+  /** Parses a message given its first bytes, downloading as much more as that takes. */
+  private async parseMessage(
+    client: ImapFlow,
+    uid: number,
+    head: Buffer,
+    { size, bodyStructure }: FetchMessageObject,
+  ): Promise<ParsedMail> {
+    // Also true when the server ignored the range and sent everything.
+    if (head.length === size) return simpleParser(head);
+    if (size && size > head.length && head.length === FIRST_SLICE_BYTES) {
+      const root = bodyStructure as BodyPartNode | undefined;
+      const parsed = await parseWithoutAttachments(client, uid, head, size, root);
+      if (parsed) return parsed;
+    }
+    const whole = await client.fetchOne(String(uid), { source: true }, { uid: true });
+    if (!whole || !whole.source) {
+      throw new EmailError(`Email UID ${uid} not found`, ErrorCode.EMAIL_NOT_FOUND, uid);
+    }
+    return simpleParser(whole.source);
+  }
+
   async fetchEmail(folder: string, uid: number): Promise<EmailFull> {
     try {
       return await this.pool.read(folder, async (client) => {
@@ -605,14 +637,19 @@ export class ImapService {
         try {
           const fetchResult = await client.fetchOne(
             String(uid),
-            { source: true, bodyStructure: true, flags: true },
+            {
+              source: { start: 0, maxLength: FIRST_SLICE_BYTES },
+              size: true,
+              bodyStructure: true,
+              flags: true,
+            },
             { uid: true },
           );
           if (!fetchResult || !fetchResult.source) {
             throw new EmailError(`Email UID ${uid} not found`, ErrorCode.EMAIL_NOT_FOUND, uid);
           }
 
-          const parsed = await simpleParser(fetchResult.source);
+          const parsed = await this.parseMessage(client, uid, fetchResult.source, fetchResult);
           const replyTo = addressList(parsed.replyTo);
           const bcc = addressList(parsed.bcc);
           const attachmentParts = collectAttachmentParts(fetchResult.bodyStructure);
