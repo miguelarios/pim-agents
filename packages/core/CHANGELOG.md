@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.3.1 (2026-12-25)
+
+- **Times are formatted about ten times faster** (#236, #237). The date formatter for each time zone is built once instead of for every time shown. Showing 1,000 events takes 24 ms instead of 231 ms, and uses far less memory. The output is the same.
+- **An old repeating event is expanded from near the requested range** (#229, #233), not from its first occurrence. It helps with calendar servers that return a repeating event's rule instead of its dates. The occurrences are the same.
+
 ## 2.3.0 (2026-12-21)
 
 - **New `chooseDestructive(ctx, key, message, { choices, default, title })`** (#198, #204). It is a confirmation where the user picks one of several ways to go ahead instead of answering yes or no. The question is a titled single-select with **Cancel** added at the end and the caller's `default` pre-selected. Cancel, decline, and any answer that wasn't offered all return `CONFIRMATION_DECLINED`. With `PIM_MCP_CONFIRM=off`, the default is taken.

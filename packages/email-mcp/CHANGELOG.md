@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.3.0 (2026-12-25)
+
+Speed and reliability. Times are from a test bench 120 ms from the mail server.
+
+- **Reading tools keep mail connections open** (#207, #216). `get_email` takes 0.25 s instead of 1.7 s. Up to 3 unused connections are kept, each for about 2 minutes, and every read first checks that its connection is alive and up to date. New optional `IMAP_POOL_SIZE` sets how many; `0` logs in for every call, as before. Tools that change mail still connect for themselves.
+- **A dropped mail connection no longer ends the server** (#208, #217). Only the call that was using it fails, and an unreachable mail server is reported in 10 seconds instead of 90 (IMAP) or 120 (SMTP). A connection that is silent for 2 minutes is given up. When a move or copy is cut off halfway, the error says it may have been done, so that it isn't repeated blindly.
+- **`get_email` leaves large attachments on the server** (#209, #218). A message with a 25 MB attachment opens in 2.2 s instead of 31.4 s on a 10 Mbit/s line.
+- **Attachments download in 1 MB pieces** (#210, #221) instead of 64 KB: 4.0 s instead of 24.2 s for 8 MB.
+- **A newsletter's links are looked up once** (#225, #227). Where each link led is remembered for an hour, in memory only.
+- **Long plain-text threads open quickly** (#231, #232): 0.06 s instead of 1.8 s for one with 10 replies to 60 people.
+- Requires `@miguelarios/pim-core` 2.3.1.
+
 ## 2.2.1 (2026-12-21)
 
 - **`send_draft` names the draft by what's in it** (#199, #202). It used to ask *Send draft 1794?*. Now it asks, for example, *Send "Re: Quarterly report" to alice@example.com, cc bob@example.com, with 1 attachment (report.pdf, 4.6 MB)?* It lists every file that will be sent, except images the body itself displays. A missing draft, or one with no recipients, now fails before the user is asked.
