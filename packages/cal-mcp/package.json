@@ -1,6 +1,6 @@
 {
   "name": "@miguelarios/cal-mcp",
-  "version": "4.1.1",
+  "version": "4.2.0",
   "description": "MCP server for calendars via CalDAV — CRUD events, free/busy, multi-provider",
   "keywords": [
     "mcp",

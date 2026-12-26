@@ -1,8 +1,10 @@
 # Changelog
 
-## 4.1.1 (2026-12-25)
+## 4.2.0 (2026-12-25)
 
-Speed. Answers are the same; times are from a test bench.
+- **`delete_event` says who else hears about it** (#198, #206). Deleting your copy of someone else's invitation usually tells the organizer that you declined, and deleting an event you organized usually sends the other attendees a cancellation. The question now says so before you answer.
+
+The rest is speed. Answers are the same; times are from a test bench.
 
 - **`search_events` has only the matching events expanded** (#234, #235): 0.3 s instead of 7 s over ten calendars.
 - **Calendars and accounts are read side by side** (#212, #220). `list_calendars` takes 0.14 s instead of 1.6 s with two accounts, one of them 120 ms away, and `get_free_busy` and `find_free_slots` about a third of the time. At most three calendars are read at once, and one at a time on a server that refuses more.
