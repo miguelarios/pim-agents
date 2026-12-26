@@ -1,5 +1,6 @@
 import { realpathSync } from "node:fs";
 import { resolve, sep } from "node:path";
+import { ErrorCode, PimError } from "@miguelarios/pim-core";
 import {
   type CallToolResult,
   type ServerContext,
@@ -811,15 +812,21 @@ async function selectMessages(
 }
 
 /**
- * Whether `destination` is the Trash folder. An account with no Trash cannot
- * be moving to it, so a lookup failure reads as "no".
+ * The account's folder for a special use, or undefined when it has none. Any
+ * other failure is thrown: a lost connection must not read as "no such folder".
  */
-async function isTrash(imap: ImapService, destination: string): Promise<boolean> {
+async function specialUseFolder(imap: ImapService, flag: string): Promise<string | undefined> {
   try {
-    return (await imap.getSpecialUseFolder("\\Trash")) === destination;
-  } catch {
-    return false;
+    return await imap.getSpecialUseFolder(flag);
+  } catch (error) {
+    if (error instanceof PimError && error.code === ErrorCode.FOLDER_NOT_FOUND) return undefined;
+    throw error;
   }
+}
+
+/** Whether `destination` is the Trash folder. An account with no Trash cannot be moving to it. */
+async function isTrash(imap: ImapService, destination: string): Promise<boolean> {
+  return (await specialUseFolder(imap, "\\Trash")) === destination;
 }
 
 /** "1 email" / "240 emails". */
@@ -1032,12 +1039,8 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
           // it is not the conversation. An account with no resolvable Sent
           // folder simply gets the one folder.
           folders = [folder];
-          try {
-            const sent = await imap.getSpecialUseFolder("\\Sent");
-            if (sent !== folder) folders.push(sent);
-          } catch {
-            // No Sent folder to add.
-          }
+          const sent = await specialUseFolder(imap, "\\Sent");
+          if (sent !== undefined && sent !== folder) folders.push(sent);
         }
 
         const thread = await imap.fetchThread(folder, args.uid, folders);
@@ -1485,7 +1488,12 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
       }
       // A Trash move by query is recoverable, but it is the one bulk move most
       // likely to be a mistake that goes unnoticed, so it always asks.
-      const toTrash = args.query !== undefined && (await isTrash(imap, args.destination));
+      let toTrash: boolean;
+      try {
+        toTrash = args.query !== undefined && (await isTrash(imap, args.destination));
+      } catch (err) {
+        return toolError(err);
+      }
       const selection = await selectMessages(args, imap, ctx, {
         key: "confirm_bulk_move_email",
         title: "Move them?",
@@ -2141,7 +2149,7 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
           return invalid(err instanceof Error ? err.message : String(err));
         }
 
-        const draftsFolder = await imap.getSpecialUseFolder("\\Drafts").catch(() => undefined);
+        const draftsFolder = await specialUseFolder(imap, "\\Drafts");
         const folder = args.folder || draftsFolder;
         if (!folder) {
           return fail("FOLDER_NOT_FOUND", "No Drafts folder found — pass folder explicitly");

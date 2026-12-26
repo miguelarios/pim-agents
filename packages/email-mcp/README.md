@@ -51,6 +51,11 @@ Optional env vars: `IMAP_PORT` (default 993), `IMAP_SECURE` (default true), `SMT
 - `EMAIL_BULK_CONFIRM_ABOVE` — matches above which `move_email`, `mark_email` or
   `archive_email` given a `query` asks the user to confirm, naming the count. Defaults to
   `50`; `0` asks for every query that matches anything. Explicit `uids` are never gated.
+- `IMAP_POOL_SIZE` — logged-in IMAP connections kept open between calls, so that reading does
+  not spend its time logging in. Defaults to `3`; an unused one is closed after about 2 minutes.
+  Tools that change mail or folders still open their own connection each time. Lower it if the
+  server says you have too many connections (other mail clients count towards the same limit).
+  `0` logs in and out on every call.
 - `EMAIL_ATTACHMENT_DIR` — directory that gates `send_email` file attachments. Path-based attachments (`attachments[].path`) are rejected unless this is set, and only files resolving inside it are allowed. Use `attachments[].content` for inline content without setting this.
 - `URL_RESOLVE_TIMEOUT` — milliseconds allowed for each link-resolution fetch. Default `10000`.
 - `URL_RESOLVE_DISABLE` — set to `1`/`true` to skip network link-resolution when rendering email to markdown; links are left unresolved in the output.
@@ -146,6 +151,10 @@ Rendering an email to markdown resolves the links in it, which means a GET to ev
 URL the message contains. Those hosts see the request come from whatever machine the server
 runs on — a home connection, typically — and marketing links are often instrumented precisely
 to record that. The links come from senders you did not choose.
+
+Where a link led is remembered for an hour, in memory only, so reading a message again does not
+request its links again. A link that never answered is left unresolved for five minutes before it
+is tried again.
 
 Set `URL_RESOLVE_PROXY` to an `http://` or `https://` proxy URL and every resolution fetch
 goes through it instead. Credentials are supported in the URL. Nothing else about the

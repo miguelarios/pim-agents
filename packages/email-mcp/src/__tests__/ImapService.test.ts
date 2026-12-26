@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ImapService } from "../services/ImapService.js";
 
@@ -33,12 +34,20 @@ const mockLogout = vi.fn().mockResolvedValue(undefined);
 
 vi.mock("imapflow", () => ({
   ImapFlow: vi.fn().mockImplementation(() => ({
+    on: vi.fn(),
     connect: mockConnect,
     logout: mockLogout,
+    close: vi.fn(),
+    usable: true,
+    mailboxOpen: vi.fn().mockResolvedValue({ path: "INBOX" }),
     getMailboxLock: mockGetMailboxLock.mockResolvedValue({
       release: vi.fn(),
     }),
-    fetchOne: mockFetchOne,
+    // A server states a message's size when asked, which these fixtures leave out.
+    fetchOne: async (range: string, query: any, options: any) => {
+      const reply = await mockFetchOne(range, query, options);
+      return reply?.source && query.size ? { size: reply.source.length, ...reply } : reply;
+    },
     fetch: mockFetch,
     search: mockSearch,
     messageMove: mockMessageMove,
@@ -114,6 +123,39 @@ describe("ImapService", () => {
     service = new ImapService(testConfig);
   });
 
+  describe("IMAP_POOL_SIZE", () => {
+    afterEach(() => vi.unstubAllEnvs());
+
+    it("0 logs every call in and out, as before the pool", async () => {
+      vi.stubEnv("IMAP_POOL_SIZE", "0");
+      const unpooled = new ImapService(testConfig);
+      mockList.mockResolvedValue([]);
+      await unpooled.listFolders();
+      await unpooled.listFolders();
+      expect(mockConnect).toHaveBeenCalledTimes(2);
+      expect(mockLogout).toHaveBeenCalledTimes(2);
+    });
+
+    it("leaves writes on a connection of their own, logged out afterwards", async () => {
+      mockList.mockResolvedValue([]);
+      mockMessageFlagsAdd.mockResolvedValue(true);
+      await service.listFolders();
+      expect(mockLogout).not.toHaveBeenCalled();
+      await service.markEmails("INBOX", [1], ["\\Seen"], "add");
+      expect(mockConnect).toHaveBeenCalledTimes(2);
+      expect(mockLogout).toHaveBeenCalledTimes(1);
+      await service.listFolders();
+      expect(mockConnect).toHaveBeenCalledTimes(2);
+    });
+
+    it("falls back to the default when it cannot be read", async () => {
+      vi.stubEnv("IMAP_POOL_SIZE", "lots");
+      mockList.mockResolvedValue([]);
+      await new ImapService(testConfig).listFolders();
+      expect(mockLogout).not.toHaveBeenCalled();
+    });
+  });
+
   describe("listFolders", () => {
     it("returns list of IMAP folders", async () => {
       mockList.mockResolvedValueOnce([
@@ -148,11 +190,26 @@ describe("ImapService", () => {
         delimiter: "/",
       });
       expect(mockConnect).toHaveBeenCalled();
-      expect(mockLogout).toHaveBeenCalled();
+      // Kept for the next call rather than logged out.
+      expect(mockLogout).not.toHaveBeenCalled();
     });
   });
 
   describe("searchEmails", () => {
+    it("skips another client's flag change arriving among the results", async () => {
+      mockSearch.mockResolvedValueOnce([101]);
+      mockFetch.mockReturnValueOnce(
+        (async function* () {
+          // As imapflow passes on `* 7 FETCH (FLAGS (\\Seen))`: no UID.
+          yield { seq: 7, flags: new Set(["\\Seen"]) };
+          yield { uid: 101, envelope: { subject: "First" }, flags: new Set() };
+        })(),
+      );
+
+      const results = await service.searchEmails("INBOX");
+      expect(results.map((r) => r.uid)).toEqual([101]);
+    });
+
     it("searches emails and returns summaries", async () => {
       mockSearch.mockResolvedValueOnce([101, 102]);
 
@@ -1665,6 +1722,19 @@ describe("ImapService", () => {
       mockSearch.mockReset();
     });
 
+    it("skips another client's flag change arriving among the results", async () => {
+      const envelope = envelopeFor("<root@test.com>", "2026-03-01T10:00:00Z");
+      mockFetchOne.mockResolvedValueOnce({ uid: 3, envelope });
+      mockSearch.mockResolvedValue([3]);
+      streamMessages([
+        { seq: 9, flags: new Set(["\\Seen"]) },
+        { uid: 3, envelope, flags: new Set() },
+      ]);
+
+      const result = await service.fetchThread("INBOX", 3, ["INBOX"]);
+      expect(result.messages.map((m) => m.uid)).toEqual([3]);
+    });
+
     it("walks References: searches for the root id and everything citing it", async () => {
       mockFetchOne.mockResolvedValueOnce({
         uid: 7,
@@ -2151,6 +2221,28 @@ describe("ImapService", () => {
       expect(result.contentType).toBe("application/pdf");
       expect(mockDownload).toHaveBeenCalledWith("12345", "2", {
         uid: true,
+        chunkSize: 1024 * 1024,
+      });
+    });
+
+    it.each([
+      { limit: 256 * 1024, chunkSize: 384 * 1024 },
+      { limit: 1, chunkSize: 64 * 1024 },
+      { limit: 25 * 1024 * 1024, chunkSize: 1024 * 1024 },
+    ])("sizes the chunk to a $limit byte ceiling", async ({ limit, chunkSize }) => {
+      // No size to pre-check, so only the chunk bounds how far a fetch overshoots.
+      mockFetchOne.mockResolvedValueOnce({ uid: 12345, bodyStructure: undefined });
+      mockDownload.mockResolvedValueOnce({
+        meta: { contentType: "text/csv", filename: "a.csv" },
+        content: Readable.from([Buffer.from("x")]),
+      });
+
+      await service.downloadAttachment("INBOX", 12345, "2", limit);
+
+      expect(mockDownload).toHaveBeenLastCalledWith("12345", "2", {
+        uid: true,
+        chunkSize,
+        maxBytes: limit + 1,
       });
     });
 
@@ -2222,7 +2314,11 @@ describe("ImapService", () => {
       expect(result.content?.toString()).toBe("small");
       expect(state.drained).toBe(true);
       // imapflow's own limiter stops fetching once one byte past the ceiling arrives.
-      expect(mockDownload).toHaveBeenCalledWith("12345", "2.1", { uid: true, maxBytes: 1025 });
+      expect(mockDownload).toHaveBeenCalledWith("12345", "2.1", {
+        uid: true,
+        chunkSize: 64 * 1024,
+        maxBytes: 1025,
+      });
     });
 
     it("leaves an attachment whose BODYSTRUCTURE size is over the ceiling on the server", async () => {
@@ -2800,7 +2896,8 @@ describe("IMAP failures name the condition (misclassified errors, #150 follow-up
     expect(err.isRetryable).toBe(false);
     expect(err.message).toContain("Folder not found: Nope");
     expect(err.message).toContain("Mailbox doesn't exist: Nope");
-    expect(mockLogout).toHaveBeenCalled();
+    // A refusal leaves the connection usable, so it is kept.
+    expect(mockLogout).not.toHaveBeenCalled();
   });
 
   it("misclassified: STATUS on a missing folder is FOLDER_NOT_FOUND", async () => {

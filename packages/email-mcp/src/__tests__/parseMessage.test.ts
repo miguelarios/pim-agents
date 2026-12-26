@@ -9,6 +9,8 @@ vi.mock("imapflow", () => ({
   ImapFlow: vi.fn().mockImplementation(() => ({
     connect: vi.fn().mockResolvedValue(undefined),
     logout: vi.fn().mockResolvedValue(undefined),
+    close: vi.fn(),
+    usable: true,
     on: vi.fn(),
     getMailboxLock: vi.fn().mockResolvedValue({ release: vi.fn() }),
     fetchOne: mockFetchOne,
@@ -47,7 +49,7 @@ async function read(part: Part, bodyStructure: Part = part) {
   const source = Buffer.from(
     `From: a@example.com\r\nSubject: Hi\r\nMIME-Version: 1.0\r\n${render(part)}`,
   );
-  mockFetchOne.mockResolvedValueOnce({ source, bodyStructure });
+  mockFetchOne.mockResolvedValueOnce({ source, size: source.length, bodyStructure });
   const service = new ImapService({
     imap: { host: "imap.test.com", port: 993, secure: true, user: "u", pass: "p" },
     smtp: { host: "smtp.test.com", port: 587, secure: false, user: "u", pass: "p" },

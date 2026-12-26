@@ -1009,6 +1009,20 @@ describe("CardDavService", () => {
       client.fetchVCards.mockResolvedValue([]);
     });
 
+    it.each(["401 Unauthorized", "404 Not Found", "503 Service Unavailable"])(
+      "keeps asking the server after a %s, which is not about the query",
+      async (status) => {
+        const client = await mockClient();
+        client.addressBookQuery
+          .mockRejectedValueOnce(new Error(`Collection query failed: ${status}. `))
+          .mockResolvedValueOnce([hit("/dav/contacts/1.vcf", card("1", "Ada"))]);
+        client.fetchVCards.mockRejectedValueOnce(new Error(`Collection query failed: ${status}. `));
+        await expect(service.searchContacts(BOOK, "ada")).rejects.toThrow();
+        expect((await service.searchContacts(BOOK, "ada")).map((c) => c.uid)).toEqual(["1"]);
+        expect(client.addressBookQuery).toHaveBeenCalledTimes(2);
+      },
+    );
+
     it("falls back for a 207 that carries no card bodies, and asks again next time", async () => {
       const client = await mockClient();
       client.addressBookQuery
@@ -1043,6 +1057,165 @@ describe("CardDavService", () => {
       expect((await offline.searchContacts(BOOK, "ada")).map((c) => c.uid)).toEqual(["1"]);
       expect(client.addressBookQuery).not.toHaveBeenCalled();
     });
+  });
+
+  describe("findContacts", () => {
+    const BOOK = "https://cloud.example.com/remote.php/dav/addressbooks/users/miguel/contacts/";
+    const card = (uid: string, fn = "Ada", extra = "") =>
+      `BEGIN:VCARD\nVERSION:3.0\nUID:${uid}\nFN:${fn}\n${extra}END:VCARD`;
+    const stored = (uid: string, data = card(uid)) => ({
+      url: `${BOOK}${uid}.vcf`,
+      etag: '"e"',
+      data,
+    });
+    const hit = (href: string, data: string) => ({
+      href,
+      props: { getetag: '"e"', addressData: { _cdata: data } },
+    });
+    /** What tsdav throws when the server has nothing at the requested URL. */
+    const NOT_THERE = new Error("Collection query failed: 404 Not Found. ");
+
+    /**
+     * A book on the mocked server: `atUrl` answers a read of one card's URL,
+     * `whole` a read of the whole book, `query` the filtered REPORT.
+     */
+    async function book(opts: { atUrl?: unknown; query?: unknown; whole?: unknown[] }) {
+      const { __mockClient: client } = (await import("tsdav")) as any;
+      const answer = async (value: unknown) => {
+        if (value instanceof Error) throw value;
+        return value;
+      };
+      client.fetchVCards.mockReset();
+      client.fetchVCards.mockImplementation((params: { objectUrls?: string[] }) =>
+        answer(params.objectUrls ? (opts.atUrl ?? NOT_THERE) : (opts.whole ?? [])),
+      );
+      client.addressBookQuery.mockReset();
+      client.addressBookQuery.mockImplementation(() => answer(opts.query ?? []));
+      return client;
+    }
+
+    afterEach(async () => {
+      const { __mockClient: client } = (await import("tsdav")) as any;
+      client.fetchVCards.mockReset().mockResolvedValue([]);
+      client.addressBookQuery
+        .mockReset()
+        .mockRejectedValue(new Error("Collection query failed: 403 Forbidden. "));
+    });
+
+    const wholeBookReads = (client: any) =>
+      client.fetchVCards.mock.calls.filter(([p]: any[]) => !p.objectUrls).length;
+
+    it("reads the card at <book>/<uid>.vcf and asks nothing else", async () => {
+      const client = await book({ atUrl: [stored("u-1", card("u-1", "Ada", "X-CUSTOM:kept\n"))] });
+      const [summary] = await service.findContacts(BOOK, "u-1");
+      expect(summary).toMatchObject({ uid: "u-1", fullName: "Ada", otherProperties: [] });
+      const [full] = await service.findContacts(BOOK, "u-1", { detailLevel: "full" });
+      expect(full.otherProperties).toEqual(["X-CUSTOM:kept"]);
+      expect(client.fetchVCards.mock.calls[0][0].objectUrls).toEqual([`${BOOK}u-1.vcf`]);
+      expect(client.fetchVCards).toHaveBeenCalledTimes(2);
+      expect(client.addressBookQuery).not.toHaveBeenCalled();
+    });
+
+    it("builds that URL inside the book when the reference has no trailing slash", async () => {
+      const client = await book({ atUrl: [stored("u-1")] });
+      await service.findContacts(BOOK.slice(0, -1), "u-1");
+      expect(client.fetchVCards.mock.calls[0][0].objectUrls).toEqual([`${BOOK}u-1.vcf`]);
+    });
+
+    it("asks for the UID when nothing is stored at that URL", async () => {
+      const client = await book({ query: [hit("/dav/contacts/random.vcf", card("u-1"))] });
+      expect((await service.findContacts(BOOK, "u-1")).map((c) => c.uid)).toEqual(["u-1"]);
+      expect(client.addressBookQuery).toHaveBeenCalledTimes(1);
+      expect(client.addressBookQuery.mock.calls[0][0].filters["prop-filter"]).toEqual({
+        _attributes: { name: "UID" },
+        "text-match": {
+          // Not "equals": a server compares "UID: u-1" with its leading space.
+          _attributes: { collation: "i;unicode-casemap", "match-type": "contains" },
+          _text: "u-1",
+        },
+      });
+      expect(wholeBookReads(client)).toBe(0);
+    });
+
+    it("drops the longer UIDs a contains filter also returns", async () => {
+      await book({
+        query: [hit("/dav/contacts/a.vcf", card("u-10")), hit("/dav/contacts/b.vcf", card("u-1"))],
+      });
+      expect((await service.findContacts(BOOK, "u-1")).map((c) => c.uid)).toEqual(["u-1"]);
+    });
+
+    it("does not trust the URL: another contact stored there is not the answer", async () => {
+      await book({
+        atUrl: [stored("u-1", card("U-1", "Someone Else"))],
+        query: [hit("/dav/contacts/random.vcf", card("u-1", "Ada"))],
+      });
+      expect((await service.findContacts(BOOK, "u-1")).map((c) => c.fullName)).toEqual(["Ada"]);
+    });
+
+    it("returns nothing for an unknown UID without reading the whole book", async () => {
+      const client = await book({ query: [hit("/dav/contacts/x.vcf", card("U-1"))] });
+      expect(await service.findContacts(BOOK, "u-1")).toEqual([]);
+      expect(wholeBookReads(client)).toBe(0);
+    });
+
+    it("returns every card the query finds with that UID", async () => {
+      await book({
+        query: [
+          hit("/dav/contacts/a.vcf", card("u-1", "Ada")),
+          hit("/dav/contacts/b.vcf", card("u-1", "Ada again")),
+        ],
+      });
+      expect(await service.findContacts(BOOK, "u-1")).toHaveLength(2);
+    });
+
+    it("reads the whole book when the server rejects the query, and from then on", async () => {
+      const client = await book({
+        query: new Error("Collection query failed: 501 Not Implemented. "),
+        whole: [stored("u-1"), stored("u-2")],
+      });
+      expect((await service.findContacts(BOOK, "u-1")).map((c) => c.uid)).toEqual(["u-1"]);
+      expect((await service.findContacts(BOOK, "u-2")).map((c) => c.uid)).toEqual(["u-2"]);
+      expect(client.addressBookQuery).toHaveBeenCalledTimes(1);
+      expect(client.fetchVCards).toHaveBeenCalledTimes(3);
+    });
+
+    it("only ever reads the whole book when serverSearch is off", async () => {
+      const client = await book({ atUrl: [stored("u-1")], whole: [stored("u-1")] });
+      const offline = new CardDavService(
+        { url: "https://cloud.example.com/", username: "m", password: "p" },
+        { serverSearch: false },
+      );
+      expect((await offline.findContacts(BOOK, "u-1")).map((c) => c.uid)).toEqual(["u-1"]);
+      expect(client.addressBookQuery).not.toHaveBeenCalled();
+      expect(client.fetchVCards).toHaveBeenCalledTimes(1);
+      expect(wholeBookReads(client)).toBe(1);
+    });
+
+    it("surfaces a lost connection instead of asking again", async () => {
+      const client = await book({ atUrl: new TypeError("fetch failed") });
+      await expect(service.findContacts(BOOK, "u-1")).rejects.toBeInstanceOf(Error);
+      expect(client.fetchVCards).toHaveBeenCalledTimes(1);
+      expect(client.addressBookQuery).not.toHaveBeenCalled();
+    });
+
+    it.each(["../work/u-1", "a/b", "a%2Fb", "a?b", "a#b", "a b", "ü-1"])(
+      "never turns the UID %j into a URL",
+      async (uid) => {
+        const client = await book({ query: [hit("/dav/contacts/x.vcf", card(uid))] });
+        expect((await service.findContacts(BOOK, uid)).map((c) => c.uid)).toEqual([uid]);
+        expect(client.fetchVCards).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(["a\\,b", "a&amp;b", "a\u0001b", ""])(
+      "compares the UID %j here, because a query could not express it",
+      async (uid) => {
+        const client = await book({ whole: [stored("other"), stored("x", card(uid))] });
+        expect((await service.findContacts(BOOK, uid)).map((c) => c.uid)).toEqual([uid]);
+        expect(client.addressBookQuery).not.toHaveBeenCalled();
+        expect(wholeBookReads(client)).toBe(1);
+      },
+    );
   });
 
   describe("resolveContact", () => {
@@ -1256,6 +1429,82 @@ describe("CardDavService", () => {
       ]);
       return mock;
     };
+
+    describe("fetchNamed", () => {
+      const card = (uid: string, file = uid) => ({
+        url: `${BOOK_A}${file}.vcf`,
+        etag: `"etag-${uid}"`,
+        data: vcard(uid, "Jane Doe"),
+      });
+      const BOOK_URL = `https://dav.example.com${BOOK_A}`;
+      const seed = async (first: unknown) => {
+        const client = await seedSource([]);
+        client.fetchVCards.mockReset();
+        if (first instanceof Error) client.fetchVCards.mockRejectedValueOnce(first);
+        else client.fetchVCards.mockResolvedValueOnce(first);
+        return client;
+      };
+
+      it("asks for each named card at its usual URL, once", async () => {
+        const client = await seed([card("u2"), card("u1")]);
+        const entries = await service.fetchNamed(BOOK_URL.replace(/\/$/, ""), ["u1", "u2", "u1"]);
+        expect(entries?.map((e) => e.contact.uid)).toEqual(["u1", "u2"]);
+        expect(entries?.[0].located).toMatchObject({ url: `${BOOK_A}u1.vcf`, etag: '"etag-u1"' });
+        expect(client.fetchVCards.mock.calls.map(([a]: any) => a.objectUrls)).toEqual([
+          [`${BOOK_URL}u1.vcf`, `${BOOK_URL}u2.vcf`],
+        ]);
+      });
+
+      it.each([
+        ["a card is not there", new Error("Collection query failed: 404 Not Found. ")],
+        ["the answer is incomplete", new Error("VCard fetch failed: incomplete response")],
+        ["the server refuses the request", new Error("Collection query failed: 500 Oops. ")],
+        ["a card at the URL has another UID", [card("u1"), card("other", "u2")]],
+        ["the UID differs in case only", [card("u1"), card("U2", "u2")]],
+        ["a card comes without its data", [card("u1"), { url: `${BOOK_A}u2.vcf` }]],
+      ])("moves from the whole book when %s", async (_why, first) => {
+        const client = await seed(first);
+        client.fetchVCards.mockResolvedValueOnce([card("u1"), card("u2", "odd name")]);
+        const fetchMock = okMove();
+        vi.stubGlobal("fetch", fetchMock);
+
+        const outcome = await service.moveContacts(BOOK_URL, BOOK_B, ["u1", "u2"]);
+
+        expect(outcome).toEqual({ transferred: [{ uid: "u1" }, { uid: "u2" }], failed: [] });
+        expect(client.fetchVCards).toHaveBeenCalledTimes(2);
+        expect(client.fetchVCards.mock.calls[1][0].objectUrls).toBeUndefined();
+        expect(fetchMock.mock.calls[1][0]).toContain("odd%20name.vcf");
+      });
+
+      it.each(
+        [
+          ["", "a/b", "../x", "a%2Fb", "a?b", "a b", "a:b", "ä"].map((uid) => [uid]),
+          [Array.from({ length: 101 }, (_, i) => `u${i}`)],
+        ].flat(),
+      )("does not ask for %j", async (...uids) => {
+        const client = await seed([]);
+        expect(await service.fetchNamed(BOOK_URL, uids.flat())).toBeUndefined();
+        expect(client.fetchVCards).not.toHaveBeenCalled();
+      });
+
+      it("does not ask when server lookups are turned off", async () => {
+        const client = await seed([card("u1")]);
+        const off = new CardDavService(
+          { url: "https://dav.example.com", username: "u", password: "p" } as any,
+          { serverSearch: false },
+        );
+        expect(await off.fetchNamed(BOOK_URL, ["u1"])).toBeUndefined();
+        expect(client.fetchVCards).not.toHaveBeenCalled();
+      });
+
+      it("reports a lost connection instead of trying the whole book", async () => {
+        const client = await seed(new TypeError("fetch failed"));
+        await expect(service.moveContacts(BOOK_URL, BOOK_B, ["u1"])).rejects.toThrow(
+          "fetch failed",
+        );
+        expect(client.fetchVCards).toHaveBeenCalledTimes(1);
+      });
+    });
 
     describe("groups are refused per contact", () => {
       it("moveContacts skips a group and moves the rest of the batch", async () => {

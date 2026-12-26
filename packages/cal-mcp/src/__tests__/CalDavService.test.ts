@@ -57,6 +57,11 @@ vi.mock("../services/urlCache.js", () => {
         store.set(`${calendarId}::${uid}`, obj);
       },
     ),
+    setCachedObjects: vi.fn(
+      (calendarId: string, objects: Map<string, { url: string; etag?: string }>) => {
+        for (const [uid, obj] of objects) store.set(`${calendarId}::${uid}`, obj);
+      },
+    ),
     deleteCachedObject: vi.fn((calendarId: string, uid: string) => {
       store.delete(`${calendarId}::${uid}`);
     }),
@@ -135,6 +140,42 @@ describe("CalDavService", () => {
       expect(unavailable).toHaveLength(1);
       expect(unavailable[0].provider).toBe("nextcloud");
       expect(unavailable[0].error).toContain("fetch failed");
+    });
+
+    it("asks every provider at once, and keeps the configured order", async () => {
+      const { __mockClient } = (await import("tsdav")) as any;
+      let first: () => void = () => {};
+      __mockClient.login
+        .mockReturnValueOnce(
+          new Promise<void>((resolve) => {
+            first = resolve;
+          }),
+        )
+        // The second provider answers before the first: a sequential listing would hang here.
+        .mockImplementationOnce(async () => first());
+      const { calendars } = await service.listReachableCalendars();
+      expect(calendars.map((c) => c.source)).toEqual([
+        "mailbox",
+        "mailbox",
+        "nextcloud",
+        "nextcloud",
+      ]);
+    });
+
+    it("listCalendars names the first configured provider when several fail", async () => {
+      const { __mockClient } = (await import("tsdav")) as any;
+      let fail: (error: Error) => void = () => {};
+      __mockClient.login
+        .mockReturnValueOnce(
+          new Promise((_, reject) => {
+            fail = reject;
+          }),
+        )
+        .mockImplementationOnce(async () => {
+          fail(unreachable());
+          throw unreachable();
+        });
+      await expect(service.listCalendars()).rejects.toThrow(/"mailbox"/);
     });
 
     it("reports nothing unavailable when every provider answers", async () => {
@@ -277,7 +318,10 @@ describe("CalDavService", () => {
         "ca:calendar-order": {},
         "d:displayname": {},
       });
-      expect(params.projectedProps).toEqual({ calendarTimezoneId: true, calendarOrder: true });
+      expect(params.projectedProps).toMatchObject({
+        calendarTimezoneId: true,
+        calendarOrder: true,
+      });
     });
 
     it("reports description, timezone and order where the provider sends them (#46)", async () => {
@@ -326,6 +370,60 @@ describe("CalDavService", () => {
       expect(byName.Bare).toMatchObject({ description: null, timezone: null, order: null });
     });
 
+    it("reads the privileges from the listing, and asks only for calendars without them", async () => {
+      const { __mockClient } = (await import("tsdav")) as any;
+      const cal = (name: string, privileges?: unknown) => ({
+        displayName: name,
+        url: `/caldav/${name}/`,
+        ...(privileges === undefined
+          ? {}
+          : { projectedProps: { currentUserPrivilegeSet: privileges } }),
+      });
+      __mockClient.fetchCalendars.mockResolvedValueOnce([
+        cal("owned", { privilege: [{ read: {} }, { "write-content": {} }] }),
+        cal("shared", { privilege: { read: {} } }),
+        cal("empty", {}),
+        cal("unsaid"),
+      ]);
+      __mockClient.propfind.mockResolvedValueOnce([
+        { props: { currentUserPrivilegeSet: { privilege: [{ read: {} }] } } },
+      ]);
+      __mockClient.fetchCalendars.mockResolvedValueOnce([]);
+
+      const calendars = await service.listCalendars();
+
+      expect(calendars.map((c) => [c.displayName, c.readOnly])).toEqual([
+        ["owned", false],
+        ["shared", true],
+        ["empty", false],
+        ["unsaid", true],
+      ]);
+      expect(__mockClient.propfind).toHaveBeenCalledTimes(1);
+      expect(__mockClient.propfind.mock.calls[0][0].url).toBe("/caldav/unsaid/");
+    });
+
+    it("does not send tsdav's supported-report-set requests, and sends the rest as is", async () => {
+      const { __mockClient } = (await import("tsdav")) as any;
+      await service.listCalendars();
+      const listingFetch: typeof fetch = __mockClient.fetchCalendars.mock.calls[0][0].fetch;
+      const sent = vi.fn().mockResolvedValue(new Response("listing"));
+      vi.stubGlobal("fetch", sent);
+      try {
+        const skipped = await listingFetch("https://dav.example/a/", {
+          method: "PROPFIND",
+          body: "<d:prop><d:supported-report-set/></d:prop>",
+        });
+        expect([skipped.ok, await skipped.text()]).toEqual([true, ""]);
+        expect(sent).not.toHaveBeenCalled();
+
+        const init = { method: "PROPFIND", body: "<d:prop><d:displayname/></d:prop>" };
+        expect(await (await listingFetch("https://dav.example/", init)).text()).toBe("listing");
+        expect(sent).toHaveBeenCalledWith("https://dav.example/", init);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
     it("defaults readOnly: false when propfind returns no privilege info", async () => {
       const { __mockClient } = (await import("tsdav")) as any;
       __mockClient.propfind.mockResolvedValue([]);
@@ -369,6 +467,51 @@ describe("CalDavService", () => {
       expect(events[0].isRecurring).toBe(false);
       expect(events[0].allDay).toBe(false);
       expect(events[0].location).toBe("Office");
+    });
+
+    it("files every event's URL in one go, keeping those before a bad object", async () => {
+      const { __mockClient } = (await import("tsdav")) as any;
+      const { parseIcsEvents } = await import("@miguelarios/pim-core/ics");
+      const cache = await import("../services/urlCache.js");
+      const event = (uid: string) => ({
+        uid,
+        start: "2026-03-10T14:00:00.000Z",
+        end: "2026-03-10T15:00:00.000Z",
+        allDay: false,
+      });
+      const objects = [
+        { data: "a", url: "/cal/a.ics", etag: '"a"' },
+        { data: "b", url: "/cal/b.ics", etag: '"b"' },
+      ];
+      const list = () =>
+        service.listEvents("mailbox/Work", "2026-03-10T00:00:00Z", "2026-03-11T00:00:00Z");
+      vi.mocked(cache.setCachedObject).mockClear();
+      vi.mocked(cache.setCachedObjects).mockClear();
+
+      // Two occurrences of one series, and another event.
+      (parseIcsEvents as any)
+        .mockReturnValueOnce([event("a"), event("a")])
+        .mockReturnValueOnce([event("b")]);
+      __mockClient.fetchCalendarObjects.mockResolvedValue(objects);
+      expect(await list()).toHaveLength(3);
+      expect(cache.setCachedObject).not.toHaveBeenCalled();
+      expect(cache.setCachedObjects).toHaveBeenCalledTimes(1);
+      expect(cache.setCachedObjects).toHaveBeenCalledWith(
+        "mailbox/Work",
+        new Map([
+          ["a", { url: "/cal/a.ics", etag: '"a"' }],
+          ["b", { url: "/cal/b.ics", etag: '"b"' }],
+        ]),
+      );
+
+      (parseIcsEvents as any).mockReturnValueOnce([event("a")]).mockImplementationOnce(() => {
+        throw new Error("bad object");
+      });
+      await expect(list()).rejects.toThrow("bad object");
+      expect(cache.setCachedObjects).toHaveBeenLastCalledWith(
+        "mailbox/Work",
+        new Map([["a", { url: "/cal/a.ics", etag: '"a"' }]]),
+      );
     });
 
     it("throws CalendarError for unknown provider", async () => {
@@ -849,6 +992,66 @@ describe("CalDavService", () => {
       expect(event.geo).toEqual({ latitude: 37.386, longitude: -122.083 });
       expect(event.attendees[0].type).toBe("person");
       expect(event.attendees[1].type).toBe("room");
+    });
+  });
+
+  describe("getEvents", () => {
+    const objectOf = (uid: string) => ({
+      data: uid,
+      url: `/caldav/work/${uid}.ics`,
+      etag: `"${uid}"`,
+    });
+    const uidOf = (url: string) => url.replace(/^.*\/(.*)\.ics$/, "$1");
+
+    beforeEach(async () => {
+      const { parseIcsEvents } = await import("@miguelarios/pim-core/ics");
+      (parseIcsEvents as any).mockImplementation((uid: string) => [
+        { uid, title: "master" },
+        { uid, title: "override" },
+      ]);
+    });
+
+    it("reads every event with one request and caches each location", async () => {
+      const { __mockClient } = (await import("tsdav")) as any;
+      const { getCachedObject } = await import("../services/urlCache.js");
+      __mockClient.fetchCalendarObjects.mockImplementation(async (p: any) =>
+        p.objectUrls.map((url: string) => objectOf(uidOf(url))).reverse(),
+      );
+
+      const events = await service.getEvents("mailbox/Work", ["m1", "m2", "m3"]);
+
+      expect([...events.keys()].sort()).toEqual(["m1", "m2", "m3"]);
+      expect(events.get("m2")).toMatchObject({ uid: "m2", title: "master" });
+      expect(__mockClient.fetchCalendarObjects).toHaveBeenCalledTimes(1);
+      expect(getCachedObject("mailbox/Work", "m2")).toEqual({
+        url: "/caldav/work/m2.ics",
+        etag: '"m2"',
+      });
+    });
+
+    it("splits a long list into requests of 50", async () => {
+      const { __mockClient } = (await import("tsdav")) as any;
+      __mockClient.fetchCalendarObjects.mockImplementation(async (p: any) =>
+        p.objectUrls.map((url: string) => objectOf(uidOf(url))),
+      );
+      const uids = Array.from({ length: 120 }, (_, i) => `n${i}`);
+      const events = await service.getEvents("mailbox/Work", uids);
+      expect(events.size).toBe(120);
+      expect(
+        __mockClient.fetchCalendarObjects.mock.calls.map(([p]: any) => p.objectUrls.length),
+      ).toEqual([50, 50, 20]);
+    });
+
+    it("reads one by one when the batch fails, and leaves out what cannot be read", async () => {
+      const { __mockClient } = (await import("tsdav")) as any;
+      // What tsdav does when one of the URLs is missing: the whole answer is rejected.
+      __mockClient.fetchCalendarObjects.mockImplementation(async (p: any) => {
+        const asked: string[] = p.objectUrls ?? [];
+        if (asked.some((url) => uidOf(url) === "gone")) throw new Error("404");
+        return asked.map((url) => objectOf(uidOf(url)));
+      });
+      const events = await service.getEvents("mailbox/Work", ["k1", "gone", "k2"]);
+      expect([...events.keys()]).toEqual(["k1", "k2"]);
     });
   });
 
@@ -1649,6 +1852,200 @@ describe("CalDavService", () => {
       await expect(
         service.getFreeBusy(["mailbox/Nope"], "2026-03-10T08:00:00Z", "2026-03-10T17:00:00Z"),
       ).rejects.toMatchObject({ code: "CALENDAR_NOT_FOUND" });
+    });
+  });
+
+  describe("reading several calendars at once", () => {
+    const RANGE = ["2026-03-10T08:00:00Z", "2026-03-10T17:00:00Z"] as const;
+    const names = Array.from({ length: 20 }, (_, i) => `Cal${i}`);
+    const later = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    beforeEach(async () => {
+      const { __mockClient } = (await import("tsdav")) as any;
+      // Two providers, so each listing is asked for once per account.
+      for (let i = 0; i < 2; i++) {
+        __mockClient.fetchCalendars.mockResolvedValueOnce(
+          names.map((name) => ({ displayName: name, url: `https://dav.example/${name}/` })),
+        );
+      }
+      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no free-busy-query")));
+    });
+
+    afterEach(async () => {
+      vi.unstubAllGlobals();
+      const { __mockClient } = (await import("tsdav")) as any;
+      __mockClient.fetchCalendars.mockReset().mockResolvedValue([
+        { displayName: "Work", url: "/caldav/work/", ctag: "ctag-1", components: ["VEVENT"] },
+        {
+          displayName: "Personal",
+          url: "/caldav/personal/",
+          ctag: "ctag-2",
+          components: ["VEVENT"],
+        },
+      ]);
+      __mockClient.fetchCalendarObjects.mockReset().mockResolvedValue([]);
+      const { parseIcsEvents } = (await import("@miguelarios/pim-core/ics")) as any;
+      parseIcsEvents.mockReset().mockReturnValue([]);
+    });
+
+    it("reads 3 calendars at a time, over one login and one listing per account", async () => {
+      const { __mockClient } = (await import("tsdav")) as any;
+      let running = 0;
+      let peak = 0;
+      __mockClient.fetchCalendarObjects.mockImplementation(async () => {
+        peak = Math.max(peak, ++running);
+        await later(2);
+        running--;
+        return [];
+      });
+      await service.getFreeBusy(
+        names.flatMap((name) => [`mailbox/${name}`, `nextcloud/${name}`]),
+        ...RANGE,
+      );
+      expect(peak).toBe(3);
+      expect(__mockClient.login).toHaveBeenCalledTimes(2);
+      expect(__mockClient.fetchCalendars).toHaveBeenCalledTimes(2);
+    });
+
+    it("fails with the login's own error, after trying it once", async () => {
+      const { __mockClient } = (await import("tsdav")) as any;
+      __mockClient.login.mockRejectedValueOnce(new Error("no route"));
+      const ids = names.map((name) => `mailbox/${name}`);
+      await expect(service.findFreeSlots(ids, ...RANGE, 30)).rejects.toThrow("no route");
+      expect(__mockClient.login).toHaveBeenCalledTimes(1);
+    });
+
+    it("answers a call while an earlier one is stuck on dead connections", async () => {
+      const { __mockClient } = (await import("tsdav")) as any;
+      __mockClient.fetchCalendarObjects.mockReturnValue(new Promise(() => {}));
+      void service.findFreeSlots(
+        names.map((name) => `mailbox/${name}`),
+        ...RANGE,
+        30,
+      );
+      await later(5);
+      expect(__mockClient.fetchCalendarObjects).toHaveBeenCalledTimes(3);
+      __mockClient.fetchCalendarObjects.mockResolvedValue([]);
+      await expect(service.findFreeSlots(["mailbox/Cal0"], ...RANGE, 30)).resolves.toHaveLength(1);
+    });
+
+    it("returns sources and busy periods in the order asked, whichever answers first", async () => {
+      const { __mockClient } = (await import("tsdav")) as any;
+      const { parseIcsEvents } = (await import("@miguelarios/pim-core/ics")) as any;
+      __mockClient.fetchCalendarObjects.mockImplementation(async ({ calendar }: any) => {
+        const i = names.indexOf(calendar.displayName);
+        await later((3 - i) * 5);
+        return [{ data: String(i), url: `/${i}.ics` }];
+      });
+      parseIcsEvents.mockImplementation((data: string) => [
+        {
+          uid: data,
+          start: `2026-03-10T1${data}:00:00.000Z`,
+          end: `2026-03-10T1${data}:30:00.000Z`,
+          allDay: false,
+          status: "confirmed",
+          availability: "busy",
+        },
+      ]);
+      const ids = ["mailbox/Cal0", "nextcloud/Cal1", "mailbox/Cal2"];
+      const result = await service.getFreeBusy(ids, ...RANGE);
+      expect(Object.keys(result.sources)).toEqual(ids);
+      expect(result.busy.map((p) => p.start.slice(11, 13))).toEqual(["10", "11", "12"]);
+    });
+
+    it.each(["429 Too Many Requests", "503 Service Unavailable"])(
+      "reads one at a time on a server that refuses several at once (%s)",
+      async (status) => {
+        const { __mockClient } = (await import("tsdav")) as any;
+        let running = 0;
+        __mockClient.fetchCalendarObjects.mockImplementation(async () => {
+          if (running > 0) throw new Error(`Collection query failed: ${status}. Raw response: `);
+          running++;
+          await later(2);
+          running--;
+          return [];
+        });
+        const ids = names.map((name) => `mailbox/${name}`);
+        await expect(service.findFreeSlots(ids, ...RANGE, 30)).resolves.toHaveLength(1);
+        // Three at once, two of them refused and sent again; then one by one.
+        expect(__mockClient.fetchCalendarObjects).toHaveBeenCalledTimes(22);
+      },
+    );
+
+    /** Answers one request at a time, and turns the rest away. */
+    const oneAtATime = <T>(answer: () => T, refusal: () => T) => {
+      let busy = false;
+      return async () => {
+        if (busy) return refusal();
+        busy = true;
+        await later(2);
+        busy = false;
+        return answer();
+      };
+    };
+
+    it("keeps the server's own free/busy answer when it refuses several at once", async () => {
+      vi.mocked(fetch).mockImplementation(
+        oneAtATime(
+          () => new Response("", { headers: { "content-type": "text/calendar" } }),
+          () => new Response("slow down", { status: 429 }),
+        ),
+      );
+      const ids = names.map((name) => `mailbox/${name}`);
+      const result = await service.getFreeBusy(ids, ...RANGE);
+      expect(new Set(Object.values(result.sources))).toEqual(new Set(["server"]));
+    });
+
+    it("computes free/busy on a server that always refuses the report", async () => {
+      vi.mocked(fetch).mockImplementation(async () => new Response("", { status: 503 }));
+      const result = await service.getFreeBusy(["mailbox/Cal0", "mailbox/Cal1"], ...RANGE);
+      expect(result.sources).toEqual({ "mailbox/Cal0": "computed", "mailbox/Cal1": "computed" });
+    });
+
+    it("asks for refused privileges again, instead of calling the calendar writable", async () => {
+      const { __mockClient } = (await import("tsdav")) as any;
+      const propfind = __mockClient.propfind.getMockImplementation();
+      __mockClient.fetchCalendars
+        .mockReset()
+        .mockResolvedValueOnce(names.map((name) => ({ displayName: name, url: `/${name}/` })))
+        .mockResolvedValueOnce([]);
+      __mockClient.propfind.mockImplementation(
+        oneAtATime<any>(
+          () => [{ status: 207, props: { currentUserPrivilegeSet: { privilege: { read: {} } } } }],
+          () => [{ status: 429, ok: false }],
+        ),
+      );
+      const calendars = await service.listCalendars();
+      __mockClient.propfind.mockImplementation(propfind);
+      expect(calendars).toHaveLength(20);
+      expect(calendars.filter((c) => !c.readOnly)).toEqual([]);
+    });
+
+    it("lists again after a refused listing", async () => {
+      const { __mockClient } = (await import("tsdav")) as any;
+      __mockClient.fetchCalendars
+        .mockReset()
+        .mockRejectedValueOnce(new Error("Calendar discovery failed: 429 Too Many Requests"))
+        .mockResolvedValue([{ displayName: "Cal0", url: "https://dav.example/Cal0/" }]);
+      await expect(service.findFreeSlots(["mailbox/Cal0"], ...RANGE, 30)).resolves.toHaveLength(1);
+    });
+
+    it("fails with the first calendar's error in order, and stops asking for the rest", async () => {
+      const { __mockClient } = (await import("tsdav")) as any;
+      __mockClient.fetchCalendarObjects.mockImplementation(async ({ calendar }: any) => {
+        if (calendar.displayName === "Cal1") {
+          await later(10);
+          throw new Error("Cal1 failed");
+        }
+        if (calendar.displayName === "Cal2") throw new Error("Cal2 failed");
+        await later(20);
+        return [];
+      });
+      const ids = names.map((name) => `mailbox/${name}`);
+      await expect(service.findFreeSlots(ids, ...RANGE, 30)).rejects.toThrow("Cal1 failed");
+      await later(30);
+      // Cal0 being done let Cal3 start before Cal1 failed; nothing after that.
+      expect(__mockClient.fetchCalendarObjects.mock.calls.length).toBeLessThanOrEqual(4);
     });
   });
 

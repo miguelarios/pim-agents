@@ -49,8 +49,14 @@ export async function startServer(): Promise<void> {
   // serves 2026-07-28 and 2025-era clients from the same factory.
   const handle = await serve(() => createServer(services), { name: "email-mcp" });
 
+  // A stdio server ends when its client closes stdin and nothing is left open,
+  // which a kept connection would be. Over HTTP stdin is never read, so this
+  // never fires.
+  process.stdin.once("end", () => services.imap.close());
+
   const handleShutdown = async () => {
     await handle.close();
+    services.imap.close();
     await Promise.all([disposeUrlCleaner(), disposeUrlProxy()]);
     process.exit(0);
   };

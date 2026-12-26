@@ -1,3 +1,4 @@
+import { EmailError, ErrorCode } from "@miguelarios/pim-core";
 /**
  * get_thread: assembling a conversation from References, from a server-side
  * thread id where one exists, and across the folders replies land in.
@@ -71,7 +72,9 @@ describe("get_thread", () => {
   });
 
   it("searches only the anchor folder when Sent cannot be resolved", async () => {
-    mockGetSpecialUseFolder.mockRejectedValueOnce(new Error("FOLDER_NOT_FOUND"));
+    mockGetSpecialUseFolder.mockRejectedValueOnce(
+      new EmailError("FOLDER_NOT_FOUND", ErrorCode.FOLDER_NOT_FOUND),
+    );
 
     await getThread({ uid: 1 });
 
