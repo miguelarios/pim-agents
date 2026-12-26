@@ -25,6 +25,7 @@ npx @miguelarios/card-mcp
 | `CARDDAV_USER` | Yes | CardDAV username |
 | `CARDDAV_PASS` | Yes | CardDAV password |
 | `CARDDAV_SERVER_SEARCH` | No | Set to `off` to never search or look up contacts with a filtered `addressbook-query` REPORT and always fetch the whole book instead. A server that rejects the REPORT is fallen back from automatically; this is for one whose filter matching is wrong. |
+| `CARDDAV_BOOK_CACHE` | No | Set to `off` to read the whole address book on every call that needs it. By default the last read is kept in memory (up to 8 MB) and used only while the server lists the same cards with the same etags; every call asks. This is for a server whose etags do not change with every edit. |
 
 ## Over HTTP and in Docker
 
