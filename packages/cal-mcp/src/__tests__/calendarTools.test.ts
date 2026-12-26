@@ -1,4 +1,4 @@
-import { CalendarError, ErrorCode, ValidationError } from "@miguelarios/pim-core";
+import { CalendarError, ConnectionError, ErrorCode, ValidationError } from "@miguelarios/pim-core";
 import { dispatchTool } from "@miguelarios/pim-core/mcp";
 import type { ServerContext } from "@modelcontextprotocol/server";
 import * as v from "valibot";
@@ -39,6 +39,7 @@ const mockService = {
   listEvents: vi.fn(),
   listEventsFull: vi.fn(),
   getEvent: vi.fn(),
+  getEvents: vi.fn(),
   getEventWithMeta: vi.fn(),
   createEvent: vi.fn(),
   updateEvent: vi.fn(),
@@ -171,7 +172,7 @@ describe("calendarTools", () => {
     ].join("\r\n");
 
     mockService.createEvent.mockResolvedValue({ uid: "x" });
-    mockService.getEvent.mockResolvedValue({ uid: "x" });
+    mockService.getEvents.mockResolvedValue(new Map());
 
     const result = await handleCalendarTool(
       "import_ics",
@@ -182,6 +183,104 @@ describe("calendarTools", () => {
     expect(mockService.createEvent).toHaveBeenCalledTimes(2); // a-1 and b-2, not 1
     const payload = JSON.parse(result.content[0].text);
     expect(payload.imported).toBe(2); // unique UIDs, not 3 ParsedEvents
+  });
+
+  describe("import_ics with many events", () => {
+    const icsOf = (uids: string[]) =>
+      [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//test//EN",
+        ...uids.flatMap((uid) => [
+          "BEGIN:VEVENT",
+          `UID:${uid}`,
+          "DTSTAMP:20260301T000000Z",
+          "DTSTART:20260302T150000Z",
+          "DTEND:20260302T153000Z",
+          `SUMMARY:${uid}`,
+          "END:VEVENT",
+        ]),
+        "END:VCALENDAR",
+      ].join("\r\n");
+    const uids = Array.from({ length: 12 }, (_, i) => `u${i}`);
+
+    /** Imports `uids`; writes to the `bad` ones fail. Reports what was sent, and when. */
+    async function importing(bad: string[], unreadable: string[] = []) {
+      const sent: string[] = [];
+      const inFlightAtSend: number[] = [];
+      let inFlight = 0;
+      mockService.createEvent.mockImplementation(
+        async (_cal: string, _ics: string, uid: string) => {
+          sent.push(uid);
+          inFlightAtSend.push(++inFlight);
+          await new Promise((r) => setTimeout(r, 1));
+          inFlight--;
+          if (bad.includes(uid)) throw new Error(`refused ${uid}`);
+        },
+      );
+      mockService.getEvents.mockImplementation(
+        async (_cal: string, asked: string[]) =>
+          new Map(
+            asked
+              .filter((uid) => !unreadable.includes(uid))
+              .reverse()
+              .map((uid) => [uid, { uid, title: `stored ${uid}` }]),
+          ),
+      );
+      const result = await handleCalendarTool(
+        "import_ics",
+        { calendar: "prov/Cal", icsContent: icsOf(uids) },
+        mockService,
+      );
+      return { sent, inFlightAtSend, payload: JSON.parse(result.content[0].text) };
+    }
+
+    it("writes one event at a time, each once, in the file's order", async () => {
+      const { sent, inFlightAtSend } = await importing([]);
+      expect(sent).toEqual(uids);
+      // Overlapping writes can share a sync-token on Nextcloud, which hides events from other devices.
+      expect(Math.max(...inFlightAtSend)).toBe(1);
+    });
+
+    it("reads everything back in one go and keeps the file's order", async () => {
+      const { payload } = await importing([], ["u5"]);
+      expect(mockService.getEvents).toHaveBeenCalledTimes(1);
+      expect(payload).toEqual({
+        imported: 12,
+        events: uids.map((uid) => (uid === "u5" ? { uid } : { uid, title: `stored ${uid}` })),
+      });
+    });
+
+    it("names exactly the events that were not written, in the file's order", async () => {
+      const { sent, payload } = await importing(["u2", "u4", "u11"]);
+      expect(sent).toEqual(uids); // a refused event is not sent again, nor stops the others
+      expect(payload.failed).toEqual(
+        ["u2", "u4", "u11"].map((uid) => ({ uid, message: `refused ${uid}` })),
+      );
+      expect(payload.imported).toBe(9);
+      expect(payload.events.map((e: { uid: string }) => e.uid)).toEqual(
+        uids.filter((uid) => !["u2", "u4", "u11"].includes(uid)),
+      );
+    });
+
+    it("says that a write cut off by the connection may have been stored", async () => {
+      mockService.createEvent
+        .mockReset()
+        .mockResolvedValueOnce({})
+        .mockRejectedValueOnce(new ConnectionError("fetch failed (ECONNRESET)"))
+        .mockRejectedValueOnce(
+          new CalendarError("412 Precondition failed", ErrorCode.WRITE_FAILED),
+        );
+      mockService.getEvents.mockResolvedValue(new Map());
+      const result = await handleCalendarTool(
+        "import_ics",
+        { calendar: "prov/Cal", icsContent: icsOf(["a", "b", "c"]) },
+        mockService,
+      );
+      const { failed } = JSON.parse(result.content[0].text);
+      expect(failed[0].message).toMatch(/^fetch failed \(ECONNRESET\)\. .*may be stored/);
+      expect(failed[1]).toEqual({ uid: "c", message: "412 Precondition failed" });
+    });
   });
 
   it("import_ics reports content with no events as INVALID_ICS", async () => {

@@ -63,6 +63,11 @@ export interface CalendarBackend {
   /** The master, or with `occurrenceDate` one occurrence as it will happen. */
   getEvent(calendarId: string, uid: string, occurrenceDate?: string): Promise<EventFull>;
   /**
+   * The masters of several events, by UID, in as few requests as the provider
+   * allows. An event that cannot be read is left out; it never throws.
+   */
+  getEvents(calendarId: string, uids: string[]): Promise<Map<string, EventFull>>;
+  /**
    * The event plus an opaque version handle. `meta.url` locates the stored
    * object and `meta.etag` guards a later write; both are the backend's own,
    * and callers only pass them back.

@@ -148,12 +148,7 @@ describe("get_group", () => {
         { type: "home", value: "cara@home.io", pref: true },
       ],
     };
-    service.fetchBook.mockResolvedValueOnce(
-      [cara, group("g1", "Book Club", ["c"])].map((contact) => ({
-        contact,
-        located: { bookUrl: "/p/", url: `/p/${contact.uid}.vcf`, etag: '"e"', data: "" },
-      })),
-    );
+    service.fetchContacts.mockResolvedValueOnce([cara, group("g1", "Book Club", ["c"])]);
     const res = await callTool("get_group", { uid: "g1" }, service);
     expect(res.structuredContent.members).toEqual([
       { uid: "c", fullName: "Cara", email: "cara@home.io" },
@@ -164,8 +159,9 @@ describe("get_group", () => {
     const service = fakeService();
     await callTool("get_group", { uid: "g1" }, service);
     expect(service.listAddressBooks).toHaveBeenCalledTimes(1);
-    expect(service.fetchBook).toHaveBeenCalledTimes(1);
-    expect(service.fetchContacts).not.toHaveBeenCalled();
+    expect(service.fetchContacts).toHaveBeenCalledTimes(1);
+    expect(service.fetchContacts).toHaveBeenCalledWith("/p/", { detailLevel: "summary" });
+    expect(service.fetchBook).not.toHaveBeenCalled();
   });
 
   it("fails as CONTACT_NOT_FOUND for an unknown UID", async () => {

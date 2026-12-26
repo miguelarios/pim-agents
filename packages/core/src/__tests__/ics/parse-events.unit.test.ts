@@ -1,7 +1,8 @@
 // packages/core/src/__tests__/ics/parse-events.unit.test.ts
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import ICAL from "ical.js";
+import { describe, expect, it, vi } from "vitest";
 import "../../ics/_tz-init.js";
 import { parseIcsEvents } from "../../ics/parse-events.js";
 
@@ -223,5 +224,115 @@ describe("parseIcsEvents — occurrenceAllDay", () => {
     const oneOff = ics.replace("RRULE:FREQ=DAILY;COUNT=3\r\n", "");
     const master = parseIcsEvents(oneOff).find((e) => e.title === "Series");
     expect(master?.occurrenceAllDay).toBe(false);
+  });
+});
+
+describe("parseIcsEvents — a series that started long before the range (#229)", () => {
+  const range = { start: "2026-03-05T00:00:00Z", end: "2026-03-20T00:00:00Z" };
+  const exdates = (...days: string[]) => days.map((d) => `EXDATE;TZID=America/Chicago:${d}T013000`);
+
+  /** Lists the range and counts how many occurrences ical.js stepped through. */
+  function list(
+    rrule: string,
+    lines: string[] = [],
+    dtstart = ";TZID=America/Chicago:20160104T013000",
+  ) {
+    const next = vi.spyOn(ICAL.RecurExpansion.prototype, "next");
+    try {
+      const ics = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "BEGIN:VEVENT",
+        "UID:old",
+        `DTSTART${dtstart}`,
+        `RRULE:${rrule}`,
+        ...lines,
+        "SUMMARY:Old",
+        "END:VEVENT",
+        "BEGIN:VEVENT",
+        "UID:old",
+        "RECURRENCE-ID;TZID=America/Chicago:20260309T013000",
+        "DTSTART;TZID=America/Chicago:20260309T150000",
+        "SUMMARY:Moved",
+        "END:VEVENT",
+        "END:VCALENDAR",
+      ].join("\r\n");
+      const events = parseIcsEvents(ics, range).map((e) => ({ ...e, recurrenceRule: null }));
+      return { events, steps: next.mock.calls.length };
+    } finally {
+      next.mockRestore();
+    }
+  }
+
+  // COUNT makes the same rule run from DTSTART, so it says what to expect.
+  const counted = (rrule: string) => `${rrule};COUNT=100000`;
+
+  it.each<[string, string, string[]?, string?]>([
+    ["daily", "FREQ=DAILY"],
+    ["every third day", "FREQ=DAILY;INTERVAL=3"],
+    ["daily on some weekdays", "FREQ=DAILY;BYDAY=TU,SA"],
+    ["weekly", "FREQ=WEEKLY"],
+    ["weekly on days other than DTSTART's", "FREQ=WEEKLY;BYDAY=SU,WE"],
+    ["every other week, weeks starting Sunday", "FREQ=WEEKLY;INTERVAL=2;WKST=SU;BYDAY=SU,MO,FR"],
+    ["all-day", "FREQ=DAILY;INTERVAL=2", [], ";VALUE=DATE:20160104"],
+    ["floating", "FREQ=DAILY", [], ":20160104T013000"],
+    ["UTC", "FREQ=WEEKLY;BYDAY=MO,TH", [], ":20160104T233000Z"],
+    [
+      "old and recent EXDATEs",
+      "FREQ=DAILY",
+      exdates("20170101", "20260226", "20260304", "20260310"),
+    ],
+    ["a date-only EXDATE", "FREQ=DAILY", ["EXDATE;VALUE=DATE:20260310"]],
+    // ical.js passes one EXDATE per occurrence, so it is still behind at the 9th and keeps it.
+    [
+      "more EXDATEs than ical.js gets past in time",
+      "FREQ=WEEKLY",
+      exdates("20260225", "20260226", "20260227", "20260228", "20260301", "20260303", "20260309"),
+    ],
+  ])(
+    "lists the same occurrences without stepping through the past: %s",
+    (_, rrule, lines, start) => {
+      const actual = list(rrule, lines, start);
+      const expected = list(counted(rrule), lines, start);
+      expect(actual.events).toEqual(expected.events);
+      expect(actual.events.length).toBeGreaterThan(0);
+      expect(actual.steps).toBeLessThan(100);
+      expect(expected.steps).toBeGreaterThan(100);
+    },
+  );
+
+  it("skips the past of a series with a cancelled day every ten weeks", () => {
+    const cancelled = Array.from({ length: 53 }, (_, i) =>
+      new Date(Date.UTC(2016, 2, 14 + 70 * i)).toISOString().slice(0, 10).replaceAll("-", ""),
+    );
+    const actual = list("FREQ=DAILY", exdates(...cancelled));
+    expect(actual.events).toEqual(list(counted("FREQ=DAILY"), exdates(...cancelled)).events);
+    expect(actual.steps).toBeLessThan(200);
+  });
+
+  it("ends a series at its UNTIL, before or inside the range", () => {
+    expect(list("FREQ=DAILY;UNTIL=20250101T000000Z")).toEqual({ events: [], steps: 1 });
+    const ending = list("FREQ=DAILY;UNTIL=20260307T073000Z").events;
+    expect(ending.map((e) => e.start)).toEqual([
+      "2026-03-05T07:30:00.000Z",
+      "2026-03-06T07:30:00.000Z",
+      "2026-03-07T07:30:00.000Z",
+    ]);
+  });
+
+  it.each([
+    ["COUNT", "FREQ=DAILY;COUNT=3720", []],
+    ["another BY part", "FREQ=DAILY;BYMONTH=3", []],
+    ["RDATE", "FREQ=DAILY", ["RDATE;TZID=America/Chicago:20260310T120000"]],
+    ["a second RRULE", "FREQ=DAILY", ["RRULE:FREQ=WEEKLY;BYDAY=TU"]],
+  ])("steps from DTSTART when the rule has %s", (_, rrule, lines) => {
+    expect(list(rrule, lines).steps).toBeGreaterThan(100);
+  });
+
+  it("still reports ical.js's error for a long run of excluded occurrences", () => {
+    const run = Array.from({ length: 501 }, (_, i) =>
+      new Date(Date.UTC(2016, 0, 4 + i)).toISOString().slice(0, 10).replaceAll("-", ""),
+    );
+    expect(() => list("FREQ=DAILY", exdates(...run))).toThrow("max tries");
   });
 });

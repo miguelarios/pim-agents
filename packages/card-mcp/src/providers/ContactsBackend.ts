@@ -53,6 +53,12 @@ export interface ContactsBackend {
   fetchContacts(addressBookUrl: string, opts?: { detailLevel?: DetailLevel }): Promise<Contact[]>;
   /** Every contact in a book together with where each is stored. */
   fetchBook(addressBookUrl: string, opts?: { detailLevel?: DetailLevel }): Promise<BookEntry[]>;
+  /** The contacts in one book with this UID: normally none or one. */
+  findContacts(
+    addressBookUrl: string,
+    uid: string,
+    opts?: { detailLevel?: DetailLevel },
+  ): Promise<Contact[]>;
   searchContacts(
     addressBookUrl: string,
     query: string,
