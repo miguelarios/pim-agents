@@ -1,6 +1,7 @@
 import type { ImapFlow } from "imapflow";
-import { type ParsedMail, simpleParser } from "mailparser";
+import type { ParsedMail } from "mailparser";
 import type { BodyPartNode } from "./ImapService.js";
+import { parseSource } from "./parseSource.js";
 
 const BLANK_LINE = "\r\n\r\n";
 /** Text this long after an attachment is not a signature or a list footer. */
@@ -99,7 +100,7 @@ export async function parseWithoutAttachments(
   // When an attachment comes last the end was not read, and cannot matter.
   if (missing < 0 || missing > (rest.length > 0 ? 0 : MAX_TRAILING_BYTES)) return;
 
-  const parsed = await simpleParser(source).catch(() => undefined);
+  const parsed = await parseSource(source, root).catch(() => undefined);
   if (parsed?.attachments.length !== countAttachments(root)) return;
   if (EMPTY_IMAGE.test(parsed.html || "")) return;
   return parsed;

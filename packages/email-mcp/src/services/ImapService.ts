@@ -7,13 +7,14 @@ import {
   toPimError,
 } from "@miguelarios/pim-core";
 import { type FetchMessageObject, ImapFlow } from "imapflow";
-import { type Attachment, type ParsedMail, simpleParser } from "mailparser";
+import type { Attachment, ParsedMail } from "mailparser";
 import { uidSort } from "../imapSort.js";
 import { type SearchParams, buildSearchCriteria, criteriaForServer } from "../search.js";
 import { uidSets } from "../uidSet.js";
 import { ImapPool } from "./ImapPool.js";
 import { IMAP_TIMEOUTS, guardConnection, outcomeUnknown } from "./imapConnection.js";
 import { toImapError } from "./imapErrors.js";
+import { parseSource } from "./parseSource.js";
 import { parseWithoutAttachments } from "./partialSource.js";
 
 export interface EmailSummary {
@@ -617,7 +618,7 @@ export class ImapService {
     { size, bodyStructure }: FetchMessageObject,
   ): Promise<ParsedMail> {
     // Also true when the server ignored the range and sent everything.
-    if (head.length === size) return simpleParser(head);
+    if (head.length === size) return parseSource(head, bodyStructure);
     if (size && size > head.length && head.length === FIRST_SLICE_BYTES) {
       const root = bodyStructure as BodyPartNode | undefined;
       const parsed = await parseWithoutAttachments(client, uid, head, size, root);
@@ -627,7 +628,7 @@ export class ImapService {
     if (!whole || !whole.source) {
       throw new EmailError(`Email UID ${uid} not found`, ErrorCode.EMAIL_NOT_FOUND, uid);
     }
-    return simpleParser(whole.source);
+    return parseSource(whole.source, bodyStructure);
   }
 
   async fetchEmail(folder: string, uid: number): Promise<EmailFull> {
