@@ -995,6 +995,66 @@ describe("CalDavService", () => {
     });
   });
 
+  describe("getEvents", () => {
+    const objectOf = (uid: string) => ({
+      data: uid,
+      url: `/caldav/work/${uid}.ics`,
+      etag: `"${uid}"`,
+    });
+    const uidOf = (url: string) => url.replace(/^.*\/(.*)\.ics$/, "$1");
+
+    beforeEach(async () => {
+      const { parseIcsEvents } = await import("@miguelarios/pim-core/ics");
+      (parseIcsEvents as any).mockImplementation((uid: string) => [
+        { uid, title: "master" },
+        { uid, title: "override" },
+      ]);
+    });
+
+    it("reads every event with one request and caches each location", async () => {
+      const { __mockClient } = (await import("tsdav")) as any;
+      const { getCachedObject } = await import("../services/urlCache.js");
+      __mockClient.fetchCalendarObjects.mockImplementation(async (p: any) =>
+        p.objectUrls.map((url: string) => objectOf(uidOf(url))).reverse(),
+      );
+
+      const events = await service.getEvents("mailbox/Work", ["m1", "m2", "m3"]);
+
+      expect([...events.keys()].sort()).toEqual(["m1", "m2", "m3"]);
+      expect(events.get("m2")).toMatchObject({ uid: "m2", title: "master" });
+      expect(__mockClient.fetchCalendarObjects).toHaveBeenCalledTimes(1);
+      expect(getCachedObject("mailbox/Work", "m2")).toEqual({
+        url: "/caldav/work/m2.ics",
+        etag: '"m2"',
+      });
+    });
+
+    it("splits a long list into requests of 50", async () => {
+      const { __mockClient } = (await import("tsdav")) as any;
+      __mockClient.fetchCalendarObjects.mockImplementation(async (p: any) =>
+        p.objectUrls.map((url: string) => objectOf(uidOf(url))),
+      );
+      const uids = Array.from({ length: 120 }, (_, i) => `n${i}`);
+      const events = await service.getEvents("mailbox/Work", uids);
+      expect(events.size).toBe(120);
+      expect(
+        __mockClient.fetchCalendarObjects.mock.calls.map(([p]: any) => p.objectUrls.length),
+      ).toEqual([50, 50, 20]);
+    });
+
+    it("reads one by one when the batch fails, and leaves out what cannot be read", async () => {
+      const { __mockClient } = (await import("tsdav")) as any;
+      // What tsdav does when one of the URLs is missing: the whole answer is rejected.
+      __mockClient.fetchCalendarObjects.mockImplementation(async (p: any) => {
+        const asked: string[] = p.objectUrls ?? [];
+        if (asked.some((url) => uidOf(url) === "gone")) throw new Error("404");
+        return asked.map((url) => objectOf(uidOf(url)));
+      });
+      const events = await service.getEvents("mailbox/Work", ["k1", "gone", "k2"]);
+      expect([...events.keys()]).toEqual(["k1", "k2"]);
+    });
+  });
+
   describe("createEvent", () => {
     it("creates a calendar object and returns event built from ICS", async () => {
       const { __mockClient } = (await import("tsdav")) as any;

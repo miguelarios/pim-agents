@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  ConnectionError,
   ErrorCode,
   formatInTimezone,
   getLocalDateParts,
@@ -330,6 +331,9 @@ const READ_ONLY = {
   idempotentHint: true,
   openWorldHint: true,
 } as const;
+
+const UNANSWERED =
+  "If the write had already been sent, the event may be stored; importing it again does not add it twice.";
 
 const TOOLS: ReadonlyArray<ToolDef<IcsCalendarBackend>> = [
   {
@@ -1221,27 +1225,35 @@ const TOOLS: ReadonlyArray<ToolDef<IcsCalendarBackend>> = [
         if (groups.length === 0) {
           return calFail(ErrorCode.INVALID_ICS, "No events found in ICS content");
         }
-        const importedEvents = [];
-        const failed: Array<{ uid: string; message: string }> = [];
-        for (const group of groups) {
+        const failures = new Map<string, string>();
+        // One write at a time. Nextcloud gives writes that overlap the same
+        // sync-token, and a phone syncing between two of them then never hears
+        // of the second.
+        for (const { uid, ics } of groups) {
           try {
-            await service.createEvent(args.calendar, group.ics, group.uid);
-            try {
-              importedEvents.push(await service.getEvent(args.calendar, group.uid));
-            } catch {
-              importedEvents.push({ uid: group.uid });
-            }
+            await service.createEvent(args.calendar, ics, uid);
           } catch (err) {
-            failed.push({
-              uid: group.uid,
-              message: err instanceof Error ? err.message : String(err),
-            });
+            const message = err instanceof Error ? err.message : String(err);
+            // The server may have finished a write whose answer was lost.
+            // Sending it again to find out is left to the caller: the write is
+            // refused if the event is there.
+            failures.set(
+              uid,
+              err instanceof ConnectionError ? `${message}. ${UNANSWERED}` : message,
+            );
           }
         }
+
+        const written = groups.map((g) => g.uid).filter((uid) => !failures.has(uid));
+        const failed = groups.flatMap(({ uid }) => {
+          const message = failures.get(uid);
+          return message === undefined ? [] : [{ uid, message }];
+        });
+        const stored = await service.getEvents(args.calendar, written);
         return ok({
-          imported: importedEvents.length,
+          imported: written.length,
           ...(failed.length > 0 ? { failed } : {}),
-          events: importedEvents,
+          events: written.map((uid) => stored.get(uid) ?? { uid }),
         });
       }),
   },
