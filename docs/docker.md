@@ -218,6 +218,8 @@ CARDDAV_PASS=your-app-password
 
 # Optional: always fetch whole address books instead of server-side search
 # CARDDAV_SERVER_SEARCH=off
+# Optional: reread whole address books on every call instead of only when they changed
+# CARDDAV_BOOK_CACHE=off
 ```
 
 ### Streamable HTTP

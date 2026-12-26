@@ -5,8 +5,11 @@ const mockFetchOne = vi.fn();
 
 vi.mock("imapflow", () => ({
   ImapFlow: vi.fn().mockImplementation(() => ({
+    on: vi.fn(),
     connect: vi.fn().mockResolvedValue(undefined),
     logout: vi.fn().mockResolvedValue(undefined),
+    close: vi.fn(),
+    usable: true,
     getMailboxLock: vi.fn().mockResolvedValue({ release: vi.fn() }),
     fetchOne: mockFetchOne,
   })),

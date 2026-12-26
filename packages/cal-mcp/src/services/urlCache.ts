@@ -59,6 +59,29 @@ export function setCachedObject(calendarId: string, uid: string, obj: CachedObje
   writeCache(cache);
 }
 
+/**
+ * Files everything a listing saw with one read of the file and at most one
+ * write. Filing entries one at a time reads and rewrites the whole file per
+ * event, which grew into most of the time of a long listing (#211).
+ *
+ * A listing that saw nothing new writes nothing. Entries are kept as read just
+ * now, not from memory, since other processes share the file.
+ */
+export function setCachedObjects(calendarId: string, objects: Map<string, CachedObject>): void {
+  if (objects.size === 0) return;
+  const cache = readCache();
+  if (!cache[calendarId]) cache[calendarId] = {};
+  const entries = cache[calendarId];
+  let changed = false;
+  for (const [uid, obj] of objects) {
+    const known = entries[uid];
+    if (known && known.url === obj.url && known.etag === obj.etag) continue;
+    entries[uid] = obj;
+    changed = true;
+  }
+  if (changed) writeCache(cache);
+}
+
 export function deleteCachedObject(calendarId: string, uid: string): void {
   const cache = readCache();
   if (cache[calendarId]?.[uid]) {
