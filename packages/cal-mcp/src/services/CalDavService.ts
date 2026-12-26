@@ -222,6 +222,16 @@ const CALENDAR_LIST_PROJECTION = {
  */
 const CALENDARS_AT_ONCE = 3;
 
+/** The statuses of a server refusing a request because of how many it is getting. */
+const TOO_MANY = new Set([429, 503]);
+
+/** Such a refusal where the caller would otherwise carry on without an answer. */
+class TooManyRequests extends Error {}
+
+const isTooMany = (error: unknown): boolean =>
+  error instanceof TooManyRequests ||
+  /^[\w ]+ failed: (?:\w+ returned )?(?:429|503)\b/.test(asError(error).message);
+
 /**
  * The calendar's default zone as an IANA name: RFC 7809's id property when
  * the server sends it, else the TZID of the VTIMEZONE in `calendar-timezone`.
@@ -393,25 +403,27 @@ export class CalDavService implements IcsCalendarBackend {
 
   /**
    * `work` for several calendars at once. Results and the error thrown are
-   * those of doing one after another.
+   * those of doing one after another, which is also what a server that refuses
+   * several at once gets.
    */
   private perCalendar<T>(
     calendarIds: string[],
-    work: (calendarId: string) => Promise<T>,
+    work: (calendarId: string, again: boolean) => Promise<T>,
   ): Promise<T[]> {
     // Nothing may be cached yet: one login and listing per account, not one per calendar.
     const ready = new Map<string, Promise<unknown>>();
-    return mapInOrder(calendarIds, CALENDARS_AT_ONCE, async (calendarId) => {
+    const read = async (calendarId: string, again: boolean): Promise<T> => {
       const { account } = this.resolveAccount(calendarId);
-      if (!ready.has(account.id)) {
+      if (again || !ready.has(account.id)) {
         ready.set(
           account.id,
           this.getClient(account).then((client) => this.fetchCalendarsFor(client, account.id)),
         );
       }
       await ready.get(account.id);
-      return work(calendarId);
-    });
+      return work(calendarId, again);
+    };
+    return mapInOrder(calendarIds, CALENDARS_AT_ONCE, read, isTooMany);
   }
 
   private resolveAccount(calendarId: string): {
@@ -591,7 +603,11 @@ export class CalDavService implements IcsCalendarBackend {
     );
   }
 
-  private async fetchPrivileges(client: DAVClient, calendarUrl: string): Promise<boolean> {
+  private async fetchPrivileges(
+    client: DAVClient,
+    calendarUrl: string,
+    again: boolean,
+  ): Promise<boolean> {
     try {
       const responses = await (client as any).propfind({
         url: calendarUrl,
@@ -600,8 +616,10 @@ export class CalDavService implements IcsCalendarBackend {
         },
         depth: "0",
       });
+      if (!again && TOO_MANY.has(responses?.[0]?.status)) throw new TooManyRequests();
       return this.canWrite(responses?.[0]?.props?.currentUserPrivilegeSet);
-    } catch {
+    } catch (error) {
+      if (error instanceof TooManyRequests) throw error;
       return true; // Default to writable on error
     }
   }
@@ -680,11 +698,18 @@ export class CalDavService implements IcsCalendarBackend {
     const client = await this.getClient(account);
     const calendars = await this.fetchCalendarList(client);
     this.calendarsCache.set(providerId, calendars);
-    const writable = await mapInOrder(calendars, CALENDARS_AT_ONCE, async (cal) => {
-      const privSet = cal.projectedProps?.currentUserPrivilegeSet;
-      // A server that leaves it out of the listing is asked per calendar.
-      return privSet === undefined ? this.fetchPrivileges(client, cal.url) : this.canWrite(privSet);
-    });
+    const writable = await mapInOrder(
+      calendars,
+      CALENDARS_AT_ONCE,
+      async (cal, again) => {
+        const privSet = cal.projectedProps?.currentUserPrivilegeSet;
+        // A server that leaves it out of the listing is asked per calendar.
+        return privSet === undefined
+          ? this.fetchPrivileges(client, cal.url, again)
+          : this.canWrite(privSet);
+      },
+      isTooMany,
+    );
     const out: CalendarInfo[] = [];
     for (const [i, cal] of calendars.entries()) {
       const displayName = displayNameOf(cal);
@@ -1729,6 +1754,7 @@ export class CalDavService implements IcsCalendarBackend {
     calendarUrl: string,
     start: string,
     end: string,
+    again: boolean,
   ): Promise<FreeBusyPeriod[] | null> {
     const stamp = (iso: string) =>
       `${new Date(iso).toISOString().slice(0, 19).replace(/[-:]/g, "")}Z`;
@@ -1751,11 +1777,13 @@ export class CalDavService implements IcsCalendarBackend {
         },
         body,
       });
+      if (!again && TOO_MANY.has(response.status)) throw new TooManyRequests();
       if (!response.ok) return null;
       const contentType = response.headers.get("content-type") ?? "";
       if (!contentType.toLowerCase().includes("text/calendar")) return null;
       return parseIcsFreeBusy(await response.text());
-    } catch {
+    } catch (error) {
+      if (error instanceof TooManyRequests) throw error;
       return null;
     }
   }
@@ -1766,6 +1794,7 @@ export class CalDavService implements IcsCalendarBackend {
     start: string,
     end: string,
     options: FreeBusyOptions,
+    again: boolean,
   ): Promise<{ source: FreeBusySource; busy: FreeBusyPeriod[] }> {
     const { account, calendarName } = this.resolveAccount(calendarId);
     const client = await this.getClient(account);
@@ -1776,6 +1805,7 @@ export class CalDavService implements IcsCalendarBackend {
       (calendar as { url: string }).url,
       start,
       end,
+      again,
     );
     if (fromServer !== null) {
       const busy = fromServer.filter((p) => !(options.ignoreTentative && p.type === "tentative"));
@@ -1809,8 +1839,8 @@ export class CalDavService implements IcsCalendarBackend {
     end: string,
     options: FreeBusyOptions = {},
   ): Promise<FreeBusyResult> {
-    const answers = await this.perCalendar(calendarIds, (calendarId) =>
-      this.calendarBusy(calendarId, start, end, options),
+    const answers = await this.perCalendar(calendarIds, (calendarId, again) =>
+      this.calendarBusy(calendarId, start, end, options, again),
     );
     const sources: Record<string, FreeBusySource> = {};
     for (const [i, calendarId] of calendarIds.entries()) sources[calendarId] = answers[i].source;

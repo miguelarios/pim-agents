@@ -42,4 +42,66 @@ describe("mapInOrder", () => {
   it("takes an empty list", async () => {
     expect(await mapInOrder([], 3, async () => 1)).toEqual([]);
   });
+
+  describe("when the server refuses several at once", () => {
+    /** A server that turns away anything over `most` at a time. */
+    const server = (most: number) => {
+      const seen = { running: 0, refused: 0, sent: 0 };
+      const work = async (i: number) => {
+        seen.sent++;
+        if (seen.running >= most) {
+          seen.refused++;
+          throw new Error("too many");
+        }
+        seen.running++;
+        await later(3);
+        seen.running--;
+        return i * 10;
+      };
+      return { seen, work };
+    };
+    const tooMany = (error: unknown) => (error as Error).message === "too many";
+
+    it.each([1, 2])(
+      "does the refused ones again, one at a time (server takes %i)",
+      async (most) => {
+        const { seen, work } = server(most);
+        expect(await mapInOrder([0, 1, 2, 3, 4, 5], 3, work, tooMany)).toEqual([
+          0, 10, 20, 30, 40, 50,
+        ]);
+        expect(seen.refused).toBeGreaterThan(0);
+        expect(seen.sent).toBe(6 + seen.refused);
+      },
+    );
+
+    it("gives up on an item that is refused on its own", async () => {
+      let sent = 0;
+      const run = mapInOrder(
+        [0, 1, 2, 3],
+        3,
+        async () => {
+          sent++;
+          throw new Error("too many");
+        },
+        tooMany,
+      );
+      await expect(run).rejects.toThrow("too many");
+      expect(sent).toBe(4); // three together, then the first again
+    });
+
+    it("does not repeat any other failure", async () => {
+      let sent = 0;
+      const run = mapInOrder(
+        [0, 1],
+        2,
+        async () => {
+          sent++;
+          throw new Error("gone");
+        },
+        tooMany,
+      );
+      await expect(run).rejects.toThrow("gone");
+      expect(sent).toBe(2);
+    });
+  });
 });

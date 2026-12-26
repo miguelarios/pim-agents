@@ -1843,6 +1843,83 @@ describe("CalDavService", () => {
       expect(result.busy.map((p) => p.start.slice(11, 13))).toEqual(["10", "11", "12"]);
     });
 
+    it.each(["429 Too Many Requests", "503 Service Unavailable"])(
+      "reads one at a time on a server that refuses several at once (%s)",
+      async (status) => {
+        const { __mockClient } = (await import("tsdav")) as any;
+        let running = 0;
+        __mockClient.fetchCalendarObjects.mockImplementation(async () => {
+          if (running > 0) throw new Error(`Collection query failed: ${status}. Raw response: `);
+          running++;
+          await later(2);
+          running--;
+          return [];
+        });
+        const ids = names.map((name) => `mailbox/${name}`);
+        await expect(service.findFreeSlots(ids, ...RANGE, 30)).resolves.toHaveLength(1);
+        // Three at once, two of them refused and sent again; then one by one.
+        expect(__mockClient.fetchCalendarObjects).toHaveBeenCalledTimes(22);
+      },
+    );
+
+    /** Answers one request at a time, and turns the rest away. */
+    const oneAtATime = <T>(answer: () => T, refusal: () => T) => {
+      let busy = false;
+      return async () => {
+        if (busy) return refusal();
+        busy = true;
+        await later(2);
+        busy = false;
+        return answer();
+      };
+    };
+
+    it("keeps the server's own free/busy answer when it refuses several at once", async () => {
+      vi.mocked(fetch).mockImplementation(
+        oneAtATime(
+          () => new Response("", { headers: { "content-type": "text/calendar" } }),
+          () => new Response("slow down", { status: 429 }),
+        ),
+      );
+      const ids = names.map((name) => `mailbox/${name}`);
+      const result = await service.getFreeBusy(ids, ...RANGE);
+      expect(new Set(Object.values(result.sources))).toEqual(new Set(["server"]));
+    });
+
+    it("computes free/busy on a server that always refuses the report", async () => {
+      vi.mocked(fetch).mockImplementation(async () => new Response("", { status: 503 }));
+      const result = await service.getFreeBusy(["mailbox/Cal0", "mailbox/Cal1"], ...RANGE);
+      expect(result.sources).toEqual({ "mailbox/Cal0": "computed", "mailbox/Cal1": "computed" });
+    });
+
+    it("asks for refused privileges again, instead of calling the calendar writable", async () => {
+      const { __mockClient } = (await import("tsdav")) as any;
+      const propfind = __mockClient.propfind.getMockImplementation();
+      __mockClient.fetchCalendars
+        .mockReset()
+        .mockResolvedValueOnce(names.map((name) => ({ displayName: name, url: `/${name}/` })))
+        .mockResolvedValueOnce([]);
+      __mockClient.propfind.mockImplementation(
+        oneAtATime<any>(
+          () => [{ status: 207, props: { currentUserPrivilegeSet: { privilege: { read: {} } } } }],
+          () => [{ status: 429, ok: false }],
+        ),
+      );
+      const calendars = await service.listCalendars();
+      __mockClient.propfind.mockImplementation(propfind);
+      expect(calendars).toHaveLength(20);
+      expect(calendars.filter((c) => !c.readOnly)).toEqual([]);
+    });
+
+    it("lists again after a refused listing", async () => {
+      const { __mockClient } = (await import("tsdav")) as any;
+      __mockClient.fetchCalendars
+        .mockReset()
+        .mockRejectedValueOnce(new Error("Calendar discovery failed: 429 Too Many Requests"))
+        .mockResolvedValue([{ displayName: "Cal0", url: "https://dav.example/Cal0/" }]);
+      await expect(service.findFreeSlots(["mailbox/Cal0"], ...RANGE, 30)).resolves.toHaveLength(1);
+    });
+
     it("fails with the first calendar's error in order, and stops asking for the rest", async () => {
       const { __mockClient } = (await import("tsdav")) as any;
       __mockClient.fetchCalendarObjects.mockImplementation(async ({ calendar }: any) => {
