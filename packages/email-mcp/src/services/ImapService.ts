@@ -87,6 +87,16 @@ export interface FolderInfo {
   delimiter: string;
 }
 
+/**
+ * How much of an attachment one FETCH asks for. imapflow waits for each chunk
+ * before requesting the next, so its 64 KB default costs an 8 MB attachment
+ * about 175 round trips; this takes 11. Larger chunks save little more. Under a
+ * 256 MB memory limit, 256 KB chunks were killed more often than 64 KB ones;
+ * 512 KB and up were not.
+ */
+const ATTACHMENT_CHUNK_BYTES = 1024 * 1024;
+const MIN_ATTACHMENT_CHUNK_BYTES = 64 * 1024;
+
 /** What is known about an attachment without necessarily holding its bytes. */
 export interface AttachmentMeta {
   filename: string;
@@ -125,6 +135,18 @@ function decodedSizeLowerBound(node: BodyPartNode): number | undefined {
   if (typeof node.size !== "number") return undefined;
   if (node.encoding?.toLowerCase() !== "base64") return undefined;
   return Math.max(0, Math.floor((node.size * 8) / 11) - 2);
+}
+
+/**
+ * With a ceiling, a chunk is just big enough that any base64 attachment within
+ * it arrives in one FETCH (1.37x its decoded size, line breaks included), so a
+ * part refused for being too large does not cost a full-size chunk first.
+ */
+function chunkSizeUnder(maxBytes: number): number {
+  return Math.min(
+    ATTACHMENT_CHUNK_BYTES,
+    Math.max(MIN_ATTACHMENT_CHUNK_BYTES, Math.ceil(maxBytes * 1.5)),
+  );
 }
 
 function partFilename(node: BodyPartNode): string | undefined {
@@ -995,7 +1017,9 @@ export class ImapService {
           const { meta, content } = await client.download(
             String(uid),
             partId,
-            maxBytes === undefined ? { uid: true } : { uid: true, maxBytes: maxBytes + 1 },
+            maxBytes === undefined
+              ? { uid: true, chunkSize: ATTACHMENT_CHUNK_BYTES }
+              : { uid: true, chunkSize: chunkSizeUnder(maxBytes), maxBytes: maxBytes + 1 },
           );
           if (!content) {
             throw new EmailError(
