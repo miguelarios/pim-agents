@@ -67,6 +67,13 @@ function assertIsGroup(uid: string, group: Contact): void {
   }
 }
 
+function findGroup(uid: string, book: Contact[]): Contact {
+  const group = book.find((c) => c.uid === uid);
+  if (!group) throw new ContactError(`Group ${uid} not found`, ErrorCode.CONTACT_NOT_FOUND, uid);
+  assertIsGroup(uid, group);
+  return group;
+}
+
 /**
  * Loads a group together with the whole book it lives in, for callers that
  * need the members: one fetch serves both the lookup and the member list.
@@ -187,7 +194,9 @@ export const GROUP_TOOLS: ReadonlyArray<ToolDef<ContactsBackend>> = [
     outputSchema: groupDetailSchema,
     handler: async (args: GetArgs, service) => {
       try {
-        const { label, group, book } = await loadGroupWithBook(args.uid, args.addressBook, service);
+        const { bookUrl, label } = await locateBookFor(args.uid, args.addressBook, service);
+        const book = await service.fetchContacts(bookUrl, { detailLevel: "summary" });
+        const group = findGroup(args.uid, book);
         const byUid = new Map(book.map((c) => [c.uid, c]));
         const members: Array<{ uid: string; fullName: string; email?: string }> = [];
         const missingMembers: string[] = [];

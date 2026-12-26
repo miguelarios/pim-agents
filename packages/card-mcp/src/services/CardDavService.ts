@@ -27,6 +27,7 @@ import type {
   LocatedContact,
   ResolveContactResult,
 } from "../providers/types.js";
+import { BookCache, type CardVersion } from "./bookCache.js";
 import { pickPreferred } from "./preferred.js";
 
 export type {
@@ -277,6 +278,12 @@ export interface CardDavServiceOptions {
    * filter matching is known to be wrong rather than absent.
    */
   serverSearch?: boolean;
+  /**
+   * Whether to keep the contacts of whole books between calls and reread a book
+   * only when the server lists a different card or etag (see {@link BookCache}).
+   * On by default.
+   */
+  bookCache?: boolean;
 }
 
 /**
@@ -296,10 +303,12 @@ export class CardDavService implements ContactsBackend {
    * without it costs one failed request, not one per search.
    */
   private serverSearch: boolean;
+  private bookCache: BookCache | undefined;
 
   constructor(config: CardDavConfig, opts: CardDavServiceOptions = {}) {
     this.config = config;
     this.serverSearch = opts.serverSearch ?? true;
+    if (opts.bookCache ?? true) this.bookCache = new BookCache();
   }
 
   async connect(): Promise<void> {
@@ -656,7 +665,36 @@ export class CardDavService implements ContactsBackend {
     addressBookUrl: string,
     opts: { detailLevel?: DetailLevel } = {},
   ): Promise<Contact[]> {
-    return (await this.fetchBook(addressBookUrl, opts)).map((entry) => entry.contact);
+    const cache = opts.detailLevel === "full" ? undefined : this.bookCache;
+    const book = collectionPath(addressBookUrl);
+    if (cache?.has(book)) {
+      const kept = cache.get(book, await this.listCards(addressBookUrl));
+      if (kept) return kept;
+    }
+    const entries = await this.fetchBook(addressBookUrl, opts);
+    const contacts = entries.map((entry) => entry.contact);
+    // The etags are the ones sent along with the cards, so a change made while
+    // this read was running cannot be filed under the wrong version.
+    cache?.keep(
+      book,
+      entries.map(({ located }) => ({ path: collectionPath(located.url), etag: located.etag })),
+      contacts,
+    );
+    return contacts;
+  }
+
+  /** Every card in a book with its etag, without bodies: a small fraction of reading the book. */
+  private async listCards(url: string): Promise<CardVersion[]> {
+    const client = await this.ensureConnected();
+    try {
+      const responses = await client.propfind({ url, props: { "d:getetag": {} }, depth: "1" });
+      const self = collectionPath(url);
+      return responses
+        .map((r) => ({ path: collectionPath(r.href ?? ""), etag: r.props?.getetag }))
+        .filter(({ path }) => path !== self);
+    } catch (error) {
+      throw toPimError(error instanceof Error ? error : new Error(String(error)));
+    }
   }
 
   /**
