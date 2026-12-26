@@ -270,10 +270,9 @@ export const CONTACT_TOOLS: ReadonlyArray<ToolDef<ContactsBackend>> = [
       try {
         const books = await booksToSearch(args.addressBook, service);
         const detailLevel = args.detailLevel ?? "summary";
-        const contacts = await readAcrossBooks(books, (url) =>
-          service.fetchContacts(url, { detailLevel }),
+        const matches = await readAcrossBooks(books, (url) =>
+          service.findContacts(url, args.uid, { detailLevel }),
         );
-        const matches = contacts.filter((c) => c.uid === args.uid);
         if (matches.length === 0) {
           throw new ContactError(
             `Contact ${args.uid} not found`,

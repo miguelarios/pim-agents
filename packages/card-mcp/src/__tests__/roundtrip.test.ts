@@ -39,6 +39,7 @@ function fakeService() {
         { contact: CONTACT, located: { bookUrl: "book1", url: "book1/u1.vcf", data: "" } },
       ]),
     searchContacts: vi.fn().mockResolvedValue([CONTACT]),
+    findContacts: vi.fn().mockResolvedValue([CONTACT]),
     locateContact: vi.fn().mockImplementation(async (uid: string) => ({
       bookUrl: "book1",
       url: `book1/${uid}.vcf`,
