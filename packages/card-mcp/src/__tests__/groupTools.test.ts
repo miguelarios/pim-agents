@@ -1,6 +1,7 @@
 import { type Contact, ContactError, ErrorCode, buildVCard } from "@miguelarios/pim-core";
 import type { ServerContext } from "@modelcontextprotocol/server";
 import { describe, expect, it, vi } from "vitest";
+import type { BookEntry } from "../providers/types.js";
 import { GROUP_TOOLS } from "../tools/groupTools.js";
 
 const emptyCtx = { mcpReq: { inputResponses: undefined } } as unknown as ServerContext;
@@ -64,6 +65,10 @@ function fakeService() {
     fetchBook: vi.fn(async (url: string) =>
       (byUrl[url] ?? []).map((contact) => ({ contact, located: locate(url, contact) })),
     ),
+    /** By default nothing can be read by name, so every tool falls back to the book. */
+    fetchNamed: vi.fn(
+      async (_url: string, _uids: string[]): Promise<BookEntry[] | undefined> => undefined,
+    ),
     locateContact: vi.fn(async (uid: string) => {
       for (const [bookUrl, contacts] of Object.entries(byUrl)) {
         const contact = contacts.find((c) => c.uid === uid);
@@ -76,6 +81,73 @@ function fakeService() {
     deleteContact: vi.fn().mockResolvedValue(undefined),
   };
 }
+
+/** The same service on a server that finds cards by name: all of them, or `undefined`. */
+function namedService() {
+  const service = fakeService();
+  service.fetchNamed.mockImplementation(async (url, uids) => {
+    const book = await service.fetchBook.getMockImplementation()?.(url);
+    const found = uids.flatMap((uid) => book?.find((e) => e.contact.uid === uid) ?? []);
+    return found.length === uids.length ? found : undefined;
+  });
+  return service;
+}
+
+describe("reading only the named contacts", () => {
+  const calls: Array<[string, Record<string, unknown>]> = [
+    ["get_group", { uid: "g2", addressBook: "Work" }],
+    ["get_group", { uid: "g1", addressBook: "Personal" }],
+    ["get_group", { uid: "a", addressBook: "Personal" }],
+    ["get_group", { uid: "nope", addressBook: "Personal" }],
+    ["create_group", { name: "X", members: ["b", "a"] }],
+    ["create_group", { name: "X", members: ["a", "w", "nope"] }],
+    ["create_group", { name: "X", members: ["g1"] }],
+    ["update_group", { uid: "g1", addMembers: ["b"], addressBook: "Personal" }],
+    ["update_group", { uid: "g1", addMembers: ["w"], addressBook: "Personal" }],
+    ["update_group", { uid: "a", addMembers: ["b"], addressBook: "Personal" }],
+    ["update_group", { uid: "g1", name: "Y", addressBook: "Personal" }],
+    ["delete_group", { uid: "g1", addressBook: "Personal" }],
+    ["delete_group", { uid: "a", addressBook: "Personal" }],
+  ];
+  it.each(calls)("%s %j answers and writes as from the whole book", async (name, args) => {
+    const run = async (service: ReturnType<typeof fakeService>) => {
+      const result = await callTool(name, args, service, confirmedCtx);
+      const writes = [service.createContact, service.updateContact, service.deleteContact];
+      return JSON.stringify([result, writes.map((w) => w.mock.calls)]).replace(
+        /[0-9a-f]{8}-[0-9a-f-]{27}/g,
+        "<uuid>",
+      );
+    };
+    expect(await run(namedService())).toBe(await run(fakeService()));
+  });
+
+  it("does not read the book when every contact is found by name", async () => {
+    const service = namedService();
+    await callTool("get_group", { uid: "g2", addressBook: "Work" }, service);
+    await callTool("create_group", { name: "X", members: ["a"] }, service);
+    await callTool("update_group", { uid: "g1", addMembers: ["b"], addressBook: "p" }, service);
+    // Not even for a group with a dead member: only get_group needs its members.
+    await callTool("delete_group", { uid: "g1", addressBook: "p" }, service, confirmedCtx);
+    expect(service.deleteContact).toHaveBeenCalledTimes(1);
+    expect(service.fetchBook).not.toHaveBeenCalled();
+    expect(service.fetchContacts).not.toHaveBeenCalled();
+  });
+
+  it("reads the book once when the group lists a member that is gone", async () => {
+    const service = namedService();
+    const res = await callTool("get_group", { uid: "g1", addressBook: "Personal" }, service);
+    expect(res.structuredContent.missingMembers).toEqual(["ghost"]);
+    expect(service.fetchNamed).toHaveBeenCalledTimes(2);
+    expect(service.fetchBook).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks by name once when the group itself is not found that way", async () => {
+    const service = fakeService();
+    await callTool("get_group", { uid: "g1", addressBook: "Personal" }, service);
+    expect(service.fetchNamed).toHaveBeenCalledTimes(1);
+    expect(service.fetchBook).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("GROUP_TOOLS definitions", () => {
   it("defines the five group tools with complete metadata", () => {
@@ -148,7 +220,12 @@ describe("get_group", () => {
         { type: "home", value: "cara@home.io", pref: true },
       ],
     };
-    service.fetchContacts.mockResolvedValueOnce([cara, group("g1", "Book Club", ["c"])]);
+    service.fetchBook.mockResolvedValueOnce(
+      [cara, group("g1", "Book Club", ["c"])].map((contact) => ({
+        contact,
+        located: { bookUrl: "/p/", url: `/p/${contact.uid}.vcf`, etag: '"e"', data: "" },
+      })),
+    );
     const res = await callTool("get_group", { uid: "g1" }, service);
     expect(res.structuredContent.members).toEqual([
       { uid: "c", fullName: "Cara", email: "cara@home.io" },
@@ -159,9 +236,8 @@ describe("get_group", () => {
     const service = fakeService();
     await callTool("get_group", { uid: "g1" }, service);
     expect(service.listAddressBooks).toHaveBeenCalledTimes(1);
-    expect(service.fetchContacts).toHaveBeenCalledTimes(1);
-    expect(service.fetchContacts).toHaveBeenCalledWith("/p/", { detailLevel: "summary" });
-    expect(service.fetchBook).not.toHaveBeenCalled();
+    expect(service.fetchBook).toHaveBeenCalledTimes(1);
+    expect(service.fetchContacts).not.toHaveBeenCalled();
   });
 
   it("fails as CONTACT_NOT_FOUND for an unknown UID", async () => {

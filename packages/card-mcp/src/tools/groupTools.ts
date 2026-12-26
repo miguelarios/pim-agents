@@ -22,7 +22,7 @@ import {
   toolError,
 } from "@miguelarios/pim-core/mcp";
 import type { ContactsBackend } from "../providers/ContactsBackend.js";
-import type { LocatedContact } from "../providers/types.js";
+import type { BookEntry, LocatedContact } from "../providers/types.js";
 import { pickPreferred } from "../services/preferred.js";
 import {
   ADDRESS_BOOK_PROP,
@@ -67,24 +67,21 @@ function assertIsGroup(uid: string, group: Contact): void {
   }
 }
 
-function findGroup(uid: string, book: Contact[]): Contact {
-  const group = book.find((c) => c.uid === uid);
-  if (!group) throw new ContactError(`Group ${uid} not found`, ErrorCode.CONTACT_NOT_FOUND, uid);
-  assertIsGroup(uid, group);
-  return group;
-}
-
 /**
- * Loads a group together with the whole book it lives in, for callers that
- * need the members: one fetch serves both the lookup and the member list.
+ * Loads a group together with the contacts the caller needs: `members`, or by
+ * default the group's own. `book` holds at least those that exist, and is the
+ * whole book when they could not all be read by name.
  */
 async function loadGroupWithBook(
   uid: string,
   explicit: string | undefined,
   service: ContactsBackend,
+  members?: string[],
 ): Promise<LoadedGroup & { book: Contact[] }> {
   const { bookUrl, label } = await locateBookFor(uid, explicit, service);
-  const entries = await service.fetchBook(bookUrl, { detailLevel: "summary" });
+  const entries =
+    (await fetchGroupAndMembers(uid, members, bookUrl, service)) ??
+    (await service.fetchBook(bookUrl, { detailLevel: "summary" }));
   const entry = entries.find((e) => e.contact.uid === uid);
   if (!entry) {
     throw new ContactError(`Group ${uid} not found`, ErrorCode.CONTACT_NOT_FOUND, uid);
@@ -99,10 +96,24 @@ async function loadGroupWithBook(
   };
 }
 
+/** The group's card and the given members', or `undefined` if the whole book has to be read. */
+async function fetchGroupAndMembers(
+  uid: string,
+  members: string[] | undefined,
+  bookUrl: string,
+  service: ContactsBackend,
+): Promise<BookEntry[] | undefined> {
+  if (members) return service.fetchNamed(bookUrl, [uid, ...members]);
+  const group = await service.fetchNamed(bookUrl, [uid]);
+  if (!group) return undefined;
+  const own = await service.fetchNamed(bookUrl, group[0].contact.members ?? []);
+  return own && [...group, ...own];
+}
+
 /**
  * Loads just the group card. When `locateBookFor` already found it (several
- * books, none named) no book is fetched at all; otherwise the book is read
- * once, the same as {@link loadGroupWithBook}.
+ * books, none named) nothing more is read; otherwise it is read by name, or
+ * with the book, the same as {@link loadGroupWithBook}.
  */
 async function loadGroup(
   uid: string,
@@ -110,7 +121,7 @@ async function loadGroup(
   service: ContactsBackend,
 ): Promise<LoadedGroup> {
   const { bookUrl, label, located } = await locateBookFor(uid, explicit, service);
-  if (!located) return loadGroupWithBook(uid, explicit, service);
+  if (!located) return loadGroupWithBook(uid, explicit, service, []);
   const group = parseVCard(located.data);
   assertIsGroup(uid, group);
   return { bookUrl, label, group, located };
@@ -194,9 +205,7 @@ export const GROUP_TOOLS: ReadonlyArray<ToolDef<ContactsBackend>> = [
     outputSchema: groupDetailSchema,
     handler: async (args: GetArgs, service) => {
       try {
-        const { bookUrl, label } = await locateBookFor(args.uid, args.addressBook, service);
-        const book = await service.fetchContacts(bookUrl, { detailLevel: "summary" });
-        const group = findGroup(args.uid, book);
+        const { label, group, book } = await loadGroupWithBook(args.uid, args.addressBook, service);
         const byUid = new Map(book.map((c) => [c.uid, c]));
         const members: Array<{ uid: string; fullName: string; email?: string }> = [];
         const missingMembers: string[] = [];
@@ -251,7 +260,10 @@ export const GROUP_TOOLS: ReadonlyArray<ToolDef<ContactsBackend>> = [
         const bookUrl = await resolveAddressBook(args.addressBook, service);
         const members = dedupe(args.members ?? []);
         if (members.length > 0) {
-          const book = await service.fetchContacts(bookUrl, { detailLevel: "summary" });
+          const named = await service.fetchNamed(bookUrl, members);
+          const book =
+            named?.map((entry) => entry.contact) ??
+            (await service.fetchContacts(bookUrl, { detailLevel: "summary" }));
           assertMembersInBook(members, book);
         }
         const group: Contact = {
@@ -314,11 +326,11 @@ export const GROUP_TOOLS: ReadonlyArray<ToolDef<ContactsBackend>> = [
             "addMembers",
           );
         }
-        // Only an addition needs the rest of the book, to validate the new
+        // Only an addition needs other contacts, to validate the new
         // members; a rename or removal works from the group card alone.
         let loaded: LoadedGroup;
         if (add.length > 0) {
-          const withBook = await loadGroupWithBook(args.uid, args.addressBook, service);
+          const withBook = await loadGroupWithBook(args.uid, args.addressBook, service, add);
           assertMembersInBook(add, withBook.book);
           loaded = withBook;
         } else {

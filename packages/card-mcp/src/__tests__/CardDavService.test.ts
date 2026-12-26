@@ -1430,6 +1430,82 @@ describe("CardDavService", () => {
       return mock;
     };
 
+    describe("fetchNamed", () => {
+      const card = (uid: string, file = uid) => ({
+        url: `${BOOK_A}${file}.vcf`,
+        etag: `"etag-${uid}"`,
+        data: vcard(uid, "Jane Doe"),
+      });
+      const BOOK_URL = `https://dav.example.com${BOOK_A}`;
+      const seed = async (first: unknown) => {
+        const client = await seedSource([]);
+        client.fetchVCards.mockReset();
+        if (first instanceof Error) client.fetchVCards.mockRejectedValueOnce(first);
+        else client.fetchVCards.mockResolvedValueOnce(first);
+        return client;
+      };
+
+      it("asks for each named card at its usual URL, once", async () => {
+        const client = await seed([card("u2"), card("u1")]);
+        const entries = await service.fetchNamed(BOOK_URL.replace(/\/$/, ""), ["u1", "u2", "u1"]);
+        expect(entries?.map((e) => e.contact.uid)).toEqual(["u1", "u2"]);
+        expect(entries?.[0].located).toMatchObject({ url: `${BOOK_A}u1.vcf`, etag: '"etag-u1"' });
+        expect(client.fetchVCards.mock.calls.map(([a]: any) => a.objectUrls)).toEqual([
+          [`${BOOK_URL}u1.vcf`, `${BOOK_URL}u2.vcf`],
+        ]);
+      });
+
+      it.each([
+        ["a card is not there", new Error("Collection query failed: 404 Not Found. ")],
+        ["the answer is incomplete", new Error("VCard fetch failed: incomplete response")],
+        ["the server refuses the request", new Error("Collection query failed: 500 Oops. ")],
+        ["a card at the URL has another UID", [card("u1"), card("other", "u2")]],
+        ["the UID differs in case only", [card("u1"), card("U2", "u2")]],
+        ["a card comes without its data", [card("u1"), { url: `${BOOK_A}u2.vcf` }]],
+      ])("moves from the whole book when %s", async (_why, first) => {
+        const client = await seed(first);
+        client.fetchVCards.mockResolvedValueOnce([card("u1"), card("u2", "odd name")]);
+        const fetchMock = okMove();
+        vi.stubGlobal("fetch", fetchMock);
+
+        const outcome = await service.moveContacts(BOOK_URL, BOOK_B, ["u1", "u2"]);
+
+        expect(outcome).toEqual({ transferred: [{ uid: "u1" }, { uid: "u2" }], failed: [] });
+        expect(client.fetchVCards).toHaveBeenCalledTimes(2);
+        expect(client.fetchVCards.mock.calls[1][0].objectUrls).toBeUndefined();
+        expect(fetchMock.mock.calls[1][0]).toContain("odd%20name.vcf");
+      });
+
+      it.each(
+        [
+          ["", "a/b", "../x", "a%2Fb", "a?b", "a b", "a:b", "ä"].map((uid) => [uid]),
+          [Array.from({ length: 101 }, (_, i) => `u${i}`)],
+        ].flat(),
+      )("does not ask for %j", async (...uids) => {
+        const client = await seed([]);
+        expect(await service.fetchNamed(BOOK_URL, uids.flat())).toBeUndefined();
+        expect(client.fetchVCards).not.toHaveBeenCalled();
+      });
+
+      it("does not ask when server lookups are turned off", async () => {
+        const client = await seed([card("u1")]);
+        const off = new CardDavService(
+          { url: "https://dav.example.com", username: "u", password: "p" } as any,
+          { serverSearch: false },
+        );
+        expect(await off.fetchNamed(BOOK_URL, ["u1"])).toBeUndefined();
+        expect(client.fetchVCards).not.toHaveBeenCalled();
+      });
+
+      it("reports a lost connection instead of trying the whole book", async () => {
+        const client = await seed(new TypeError("fetch failed"));
+        await expect(service.moveContacts(BOOK_URL, BOOK_B, ["u1"])).rejects.toThrow(
+          "fetch failed",
+        );
+        expect(client.fetchVCards).toHaveBeenCalledTimes(1);
+      });
+    });
+
     describe("groups are refused per contact", () => {
       it("moveContacts skips a group and moves the rest of the batch", async () => {
         await seedWithGroup();
