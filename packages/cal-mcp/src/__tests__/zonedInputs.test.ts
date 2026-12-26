@@ -87,7 +87,7 @@ describe("range bounds", () => {
     const s = mockService();
     const range = { start: "2026-11-16", end: "2026-11-17" };
     await call("search_events", { query: "x", calendar: "prov/Cal", ...range }, s);
-    expect(s.listEvents.mock.calls[0].slice(1)).toEqual([
+    expect(s.listEvents.mock.calls[0].slice(1, 3)).toEqual([
       "2026-11-16T06:00:00.000Z",
       "2026-11-17T06:00:00.000Z",
     ]);

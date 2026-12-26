@@ -165,7 +165,7 @@ describe("contactTools detailLevel wiring", () => {
   });
 
   it("get_contact passes detailLevel to service", async () => {
-    const fetchSpy = vi.fn().mockResolvedValue([
+    const findSpy = vi.fn().mockResolvedValue([
       {
         uid: "u1",
         fullName: "X",
@@ -178,10 +178,10 @@ describe("contactTools detailLevel wiring", () => {
     ]);
     const fakeService = {
       listAddressBooks: vi.fn().mockResolvedValue([{ url: "book1", displayName: "x" }]),
-      fetchContacts: fetchSpy,
+      findContacts: findSpy,
     };
     await callTool("get_contact", { uid: "u1", detailLevel: "full" }, fakeService);
-    expect(fetchSpy).toHaveBeenCalledWith("book1", { detailLevel: "full" });
+    expect(findSpy).toHaveBeenCalledWith("book1", "u1", { detailLevel: "full" });
   });
 });
 
@@ -560,7 +560,7 @@ describe("tool errors", () => {
   it("surfaces the PimError code to the client", async () => {
     const service = {
       listAddressBooks: vi.fn().mockResolvedValue([{ url: "b", displayName: "x" }]),
-      fetchContacts: vi.fn().mockResolvedValue([]),
+      findContacts: vi.fn().mockResolvedValue([]),
     };
     const res = await callTool("get_contact", { uid: "missing" }, service);
     expect(res.isError).toBe(true);
@@ -766,6 +766,7 @@ describe("cross-book lookup when addressBook is omitted", () => {
     ]),
     fetchContacts: vi.fn(async (url: string) => (url === "book2" ? [mk("w1")] : [mk("p1")])),
     searchContacts: vi.fn(async (url: string) => (url === "book2" ? [mk("w1")] : [])),
+    findContacts: vi.fn(async (url: string) => (url === "book2" ? [mk("w1")] : [])),
     resolveContact: vi.fn().mockResolvedValue({ status: "not_found", message: "no" }),
     locateContact: vi.fn().mockResolvedValue(LOCATED),
     updateContact: vi.fn().mockResolvedValue(undefined),
@@ -784,6 +785,12 @@ describe("cross-book lookup when addressBook is omitted", () => {
     const res = await callTool("get_contact", { uid: "w1" }, service);
     expect(res.isError).toBeUndefined();
     expect(res.structuredContent).toEqual({ ...mk("w1"), addressBook: "Work" });
+    // Looked up by UID in every book, so a duplicate is noticed, and no book is read whole.
+    expect(service.findContacts.mock.calls.map((c: unknown[]) => c.slice(0, 2))).toEqual([
+      ["book1", "w1"],
+      ["book2", "w1"],
+    ]);
+    expect(service.fetchContacts).not.toHaveBeenCalled();
   });
 
   it("resolve_contact passes every book URL to the service", async () => {
@@ -858,7 +865,7 @@ describe("cross-book lookup when addressBook is omitted", () => {
 
   it("get_contact refuses to guess when two books hold the same UID", async () => {
     const service = twoBooks();
-    service.fetchContacts.mockImplementation(async () => [mk("dup")]);
+    service.findContacts.mockImplementation(async () => [mk("dup")]);
     const res = await callTool("get_contact", { uid: "dup" }, service);
     expect(res.isError).toBe(true);
     const err = JSON.parse(res.content[0].text);
