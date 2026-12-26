@@ -152,6 +152,10 @@ URL the message contains. Those hosts see the request come from whatever machine
 runs on — a home connection, typically — and marketing links are often instrumented precisely
 to record that. The links come from senders you did not choose.
 
+Where a link led is remembered for an hour, in memory only, so reading a message again does not
+request its links again. A link that never answered is left unresolved for five minutes before it
+is tried again.
+
 Set `URL_RESOLVE_PROXY` to an `http://` or `https://` proxy URL and every resolution fetch
 goes through it instead. Credentials are supported in the URL. Nothing else about the
 server's traffic is proxied: IMAP and SMTP connections are unaffected.
