@@ -139,8 +139,10 @@ When `saveToDrafts: true`:
 
 When sending (default):
 ```json
-{ "status": "sent", "messageId": "<rfc-822-message-id>", "folder": "<sent-folder-path>" }
+{ "status": "sent", "messageId": "<rfc-822-message-id>", "folder": "<sent-folder-path>", "archiveStatus": "saved" }
 ```
+
+The client-side copy uses `EMAIL_SENT_FOLDER` when configured, otherwise it discovers `\Sent`. `archiveStatus` is `unconfirmed` if this copy could not be confirmed after SMTP accepted the message. Do not send it again. When `SMTP_AUTO_SENT=true`, the provider handles the copy and the tool omits `archiveStatus`.
 
 Errors with `subject is required when not replying to an existing email` if no subject and no `replyToUid`.
 
@@ -290,8 +292,10 @@ Send an existing email draft from the Drafts folder. Fetches the draft's raw RFC
 **Output**
 
 ```json
-{ "status": "sent", "messageId": "<rfc-822-message-id>", "folder": "<sent-folder-path>" }
+{ "status": "sent", "messageId": "<rfc-822-message-id>", "folder": "<sent-folder-path>", "archiveStatus": "saved" }
 ```
+
+The copy follows the same [Sent folder and archive status rules](#send_email) as `send_email`.
 
 Errors with `Draft has no recipients — cannot send` if the draft is missing `To`/`Cc`/`Bcc`. The `Bcc` header is stripped from the transmitted copy (its recipients still receive it) but kept in the copy filed in Sent. The draft is then deleted permanently from its folder, not moved to Trash.
 

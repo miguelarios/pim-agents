@@ -94,6 +94,14 @@ export const sendResultSchema = v.variant("status", [
     status: v.literal("sent"),
     messageId: v.string(),
     folder: v.string(),
+    archiveStatus: v.optional(
+      v.pipe(
+        v.picklist(["saved", "unconfirmed"]),
+        v.description(
+          "Client-side Sent copy status. If unconfirmed, SMTP accepted the message; do not resend.",
+        ),
+      ),
+    ),
   }),
   v.object({
     status: v.literal("draft"),

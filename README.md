@@ -132,6 +132,7 @@ Optional email env vars:
 - `URL_RESOLVE_PROXY` — route link resolution through an `http://` or `https://` proxy, so the machine running the server does not hand its IP address to every host an email links to. See [Link resolution and your IP address](packages/email-mcp/README.md#link-resolution-and-your-ip-address).
 - `URL_RESOLVE_TIMEOUT` — milliseconds allowed for each link-resolution fetch. Default `10000`.
 - `SMTP_AUTO_SENT` — set to `true` if your provider auto-files sent mail into the Sent folder, so the server skips the extra IMAP append.
+- `EMAIL_SENT_FOLDER` — exact IMAP path for the sent copy, for example `Shared/sales@example.com/Sent`. Leave it unset to use `\Sent` discovery. `SMTP_AUTO_SENT=true` skips the client-side copy even if this variable is set.
 - `SMTP_ALLOWED_FROM` — comma-separated allowlist of additional visible `From` addresses that `send_email` may use. The SMTP envelope sender is always the authenticated account; only the visible header changes. **Keep allowlisted addresses on a domain your SMTP account can authenticate for** — see [Deliverability: SPF, DKIM and DMARC](#deliverability-spf-dkim-and-dmarc).
 
 #### Deliverability: SPF, DKIM and DMARC

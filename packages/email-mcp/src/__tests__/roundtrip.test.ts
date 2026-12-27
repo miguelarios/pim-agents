@@ -23,7 +23,7 @@ const SUMMARY = {
   hasAttachments: false,
 };
 
-function fakeServices() {
+function fakeServices(sentFolder?: string) {
   return {
     imap: {
       searchEmails: vi.fn().mockResolvedValue([SUMMARY]),
@@ -58,6 +58,11 @@ function fakeServices() {
       deleteEmails: vi.fn().mockResolvedValue(undefined),
       getSpecialUseFolder: vi.fn().mockResolvedValue("Drafts"),
       appendMessage: vi.fn().mockResolvedValue({ uid: 100 }),
+      fetchRawSource: vi.fn().mockResolvedValue(
+        Buffer.from(
+          "From: me@example.com\r\nTo: ada@example.com\r\nBcc: pat@example.com\r\nSubject: Plan\r\nMessage-ID: <d1@example.com>\r\n\r\nv1",
+        ),
+      ),
       fetchDraft: vi.fn().mockResolvedValue({
         source: Buffer.from(
           "From: me@example.com\r\nTo: ada@example.com\r\nSubject: Plan\r\nMessage-ID: <d1@example.com>\r\n\r\nv1",
@@ -81,7 +86,7 @@ function fakeServices() {
       }),
     },
     smtp: {
-      config: { smtp: { user: "me@example.com" }, autoSent: true, fromName: undefined },
+      config: { smtp: { user: "me@example.com" }, autoSent: true, fromName: undefined, sentFolder },
       // Mirrors SmtpService: an allowed address passes through, otherwise the
       // account sender is used; the header is only formatted, never validated here.
       ownAddresses: vi.fn(() => ["me@example.com"]),
@@ -497,6 +502,96 @@ describe.each<Era>(["legacy", "modern"])("email-mcp over the wire (%s era)", (er
     expect(elicitations[0]).toContain("r@test.com");
     expect(result.isError).toBeFalsy();
     expect(services.smtp.sendRawMessage).toHaveBeenCalled();
+  });
+
+  const sharedSent = "Shared/sales@example.com/Sent";
+  const send = {
+    name: "send_email",
+    arguments: { to: ["ada@example.com"], subject: "Hi", text: "Hello" },
+  };
+
+  it.each([
+    send,
+    {
+      name: "forward_email",
+      arguments: { uid: 1, to: ["ada@example.com"], includeAttachments: false },
+    },
+    { name: "send_draft", arguments: { uid: 1, folder: "Drafts" } },
+  ])("files $name in the configured mailbox", async (input) => {
+    const services = fakeServices(sharedSent);
+    services.smtp.config.autoSent = false;
+    const { client } = await connect(era, services);
+    const result = await client.callTool(input);
+
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toEqual({
+      status: "sent",
+      messageId: "<sent@test.com>",
+      folder: sharedSent,
+      archiveStatus: "saved",
+    });
+    expect(services.smtp.sendRawMessage).toHaveBeenCalledTimes(1);
+    expect(services.imap.getSpecialUseFolder).not.toHaveBeenCalled();
+    expect(services.imap.appendMessage).toHaveBeenCalledExactlyOnceWith(
+      sharedSent,
+      expect.any(Buffer),
+      [],
+    );
+    if (input.name === "send_draft") {
+      const archived = services.imap.appendMessage.mock.calls[0][1] as Buffer;
+      const transmitted = services.smtp.sendRawMessage.mock.calls[0][0] as Buffer;
+      expect(archived.toString()).toContain("Bcc: pat@example.com");
+      expect(transmitted.toString()).not.toContain("Bcc:");
+    }
+  });
+
+  it("preserves automatic Sent discovery when no folder is configured", async () => {
+    const services = fakeServices();
+    services.smtp.config.autoSent = false;
+    services.imap.getSpecialUseFolder.mockResolvedValue("Sent Items");
+    const { client } = await connect(era, services);
+    const result = await client.callTool(send);
+    expect(result.structuredContent).toMatchObject({ folder: "Sent Items", archiveStatus: "saved" });
+    expect(services.imap.getSpecialUseFolder).toHaveBeenCalledWith("\\Sent");
+    expect(services.imap.appendMessage).toHaveBeenCalledExactlyOnceWith(
+      "Sent Items",
+      expect.any(Buffer),
+      ["\\Seen"],
+    );
+  });
+
+  it("skips APPEND with SMTP_AUTO_SENT even if a folder is configured", async () => {
+    const services = fakeServices(sharedSent);
+    const { client } = await connect(era, services);
+    const result = await client.callTool(send);
+    expect(result.structuredContent).toEqual({
+      status: "sent",
+      messageId: "<sent@test.com>",
+      folder: "Sent",
+    });
+    expect(services.imap.appendMessage).not.toHaveBeenCalled();
+  });
+
+  it.each(["false response", "rejection"])("reports an unconfirmed copy after %s", async (failure) => {
+    const services = fakeServices(sharedSent);
+    services.smtp.config.autoSent = false;
+    if (failure === "rejection") {
+      services.imap.appendMessage.mockRejectedValue(new Error("Permission denied"));
+    } else {
+      services.imap.appendMessage.mockResolvedValue({ uid: 0, acknowledged: false });
+    }
+    const { client } = await connect(era, services);
+    const result = await client.callTool(send);
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toEqual({
+      status: "sent",
+      messageId: "<sent@test.com>",
+      folder: sharedSent,
+      archiveStatus: "unconfirmed",
+    });
+    expect(services.smtp.sendRawMessage).toHaveBeenCalledTimes(1);
+    expect(services.imap.appendMessage).toHaveBeenCalledTimes(1);
+    expect(services.imap.getSpecialUseFolder).not.toHaveBeenCalled();
   });
 
   it("accepts a reply-all with no explicit recipients, and names them when asking", async () => {
