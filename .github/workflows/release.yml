@@ -20,16 +20,20 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   detect:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     outputs:
       releases: ${{ steps.scan.outputs.releases }}
       any: ${{ steps.scan.outputs.any }}
       images: ${{ steps.scan.outputs.images }}
       any_images: ${{ steps.scan.outputs.any_images }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0 # need history and tags to diff versions
 
@@ -137,13 +141,14 @@ jobs:
     # success() and one failed package would strand the others' records.
     if: always() && needs.detect.outputs.any == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: write # push tags, create releases
     # Tags pushed with GITHUB_TOKEN deliberately do not re-trigger publish.yml
     # (GitHub suppresses workflow runs from token-authored events), so the
     # record-keeping tag cannot cause a second publish of the same version.
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Tag and release
         env:
