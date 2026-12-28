@@ -64,6 +64,7 @@ Optional env vars: `IMAP_PORT` (default 993), `IMAP_SECURE` (default true), `SMT
   `http://` or `https://` URL, with credentials if the proxy needs them
   (`http://user:pass@proxy.internal:3128`). See [Link resolution and your IP address](#link-resolution-and-your-ip-address).
 - `SMTP_AUTO_SENT` — set to `true` if your provider auto-files sent mail, so the server skips the extra IMAP append to Sent.
+- `EMAIL_SENT_FOLDER` — exact IMAP path for the sent copy, for example `Shared/sales@example.com/Sent`. Leave it unset to use `\Sent` discovery. `SMTP_AUTO_SENT=true` skips the client-side copy even if this variable is set.
 - `SMTP_ALLOWED_FROM` — comma-separated allowlist of additional visible `From` addresses that `send_email` may use via its `from` parameter. Any address not in this list (and not `SMTP_USER`) is rejected. Read [Deliverability](#deliverability-spf-dkim-and-dmarc) before setting it.
 
 ### Deliverability: SPF, DKIM and DMARC

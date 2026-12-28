@@ -414,6 +414,29 @@ async function buildForwardedBodies(
   return { text, html };
 }
 
+async function archiveSent(
+  { imap, smtp }: EmailServices,
+  raw: Buffer,
+): Promise<{ folder: string; archiveStatus?: "saved" | "unconfirmed" }> {
+  if (smtp.config.autoSent) return { folder: "Sent" };
+
+  const configuredFolder = smtp.config.sentFolder;
+  let folder = configuredFolder ?? "Sent";
+  try {
+    folder = configuredFolder ?? (await imap.getSpecialUseFolder("\\Sent"));
+    // An explicitly configured shared mailbox may allow APPEND without allowing \Seen.
+    const result = await imap.appendMessage(folder, raw, configuredFolder ? [] : ["\\Seen"]);
+    if (result.acknowledged !== false) return { folder, archiveStatus: "saved" };
+    console.error("[email-mcp] SMTP accepted; IMAP did not acknowledge the Sent copy. Do not resend.");
+  } catch (error) {
+    console.error(
+      "[email-mcp] SMTP accepted; the Sent copy could not be confirmed. Do not resend.",
+      error,
+    );
+  }
+  return { folder, archiveStatus: "unconfirmed" };
+}
+
 /**
  * The last mile shared by send_email and forward_email: compose the message,
  * then either APPEND it to Drafts or put it on the wire and file a copy in
@@ -445,20 +468,10 @@ async function deliver(
   };
   const sendResult = await smtp.sendRawMessage(rawMessage, envelope);
 
-  let sentFolderPath = "Sent";
-  if (!smtp.config.autoSent) {
-    try {
-      sentFolderPath = await imap.getSpecialUseFolder("\\Sent");
-      await imap.appendMessage(sentFolderPath, rawMessage, ["\\Seen"]);
-    } catch (appendError) {
-      console.error("[email-mcp] Failed to copy to Sent folder:", appendError);
-    }
-  }
-
   return structured({
     status: "sent" as const,
     messageId: sendResult.messageId,
-    folder: sentFolderPath,
+    ...(await archiveSent({ imap, smtp }, rawMessage)),
   });
 }
 
@@ -2305,16 +2318,7 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
         };
         const sendResult = await smtp.sendRawMessage(stripBccHeader(rawSource), envelope);
 
-        // Copy to Sent
-        let sentFolderPath = "Sent";
-        if (!smtp.config.autoSent) {
-          try {
-            sentFolderPath = await imap.getSpecialUseFolder("\\Sent");
-            await imap.appendMessage(sentFolderPath, rawSource, ["\\Seen"]);
-          } catch (appendError) {
-            console.error("[email-mcp] Failed to copy to Sent folder:", appendError);
-          }
-        }
+        const archive = await archiveSent({ imap, smtp }, rawSource);
 
         // Delete draft (permanently — not move to Trash). The message is
         // already sent: a failure here must not read as a failed send, or the
@@ -2328,7 +2332,7 @@ export const EMAIL_TOOLS: ReadonlyArray<ToolDef<EmailServices>> = [
         return structured({
           status: "sent" as const,
           messageId: sendResult.messageId,
-          folder: sentFolderPath,
+          ...archive,
         });
       }),
   },

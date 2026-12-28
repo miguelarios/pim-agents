@@ -1148,13 +1148,14 @@ export class ImapService {
     folder: string,
     rawSource: Buffer,
     flags: string[],
-  ): Promise<{ uid: number }> {
+  ): Promise<{ uid: number; acknowledged?: false }> {
     const client = this.createClient();
     try {
       await client.connect();
-      const result = await (client as any).append(folder, rawSource, flags);
-      // ImapFlow returns { uid } when UIDPLUS is supported, false otherwise
-      return { uid: result && typeof result === "object" && "uid" in result ? result.uid : 0 };
+      const result = await client.append(folder, rawSource, flags);
+      if (result === false) return { uid: 0, acknowledged: false };
+      // A successful APPEND need not include a UID.
+      return { uid: result.uid ?? 0 };
     } catch (error) {
       throw toImapError(error, folder);
     } finally {

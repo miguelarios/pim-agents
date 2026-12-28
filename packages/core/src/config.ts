@@ -121,6 +121,7 @@ export interface EmailConfig {
   };
   fromName?: string;
   autoSent?: boolean;
+  sentFolder?: string;
   allowedFrom?: string[];
 }
 
@@ -147,6 +148,13 @@ export function loadEmailConfig(): EmailConfig {
     const validated = v.parse(EmailEnvSchema, env);
     const imapPort = Number.parseInt(process.env.IMAP_PORT || "993", 10);
     const smtpPort = Number.parseInt(process.env.SMTP_PORT || "465", 10);
+    const autoSent = process.env.SMTP_AUTO_SENT === "true";
+    const sentFolder = autoSent ? undefined : process.env.EMAIL_SENT_FOLDER || undefined;
+    if (sentFolder && (!sentFolder.trim() || /\p{Cc}/u.test(sentFolder))) {
+      throw new ConfigurationError(
+        "EMAIL_SENT_FOLDER must be a mailbox path without control characters",
+      );
+    }
 
     return {
       imap: {
@@ -164,7 +172,8 @@ export function loadEmailConfig(): EmailConfig {
         secure: process.env.SMTP_SECURE !== "false",
       },
       fromName: process.env.SMTP_FROM_NAME || undefined,
-      autoSent: process.env.SMTP_AUTO_SENT === "true",
+      autoSent,
+      sentFolder,
       allowedFrom: (process.env.SMTP_ALLOWED_FROM || "")
         .split(",")
         .map((value) => value.trim())
