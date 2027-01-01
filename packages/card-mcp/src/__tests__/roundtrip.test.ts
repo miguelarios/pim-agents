@@ -526,3 +526,27 @@ describe.each<Era>(["legacy", "modern"])("card-mcp over Streamable HTTP (%s era)
     }
   });
 });
+
+describe.each<Era>(["legacy", "modern"])("list_contacts over the wire (%s)", (era) => {
+  it("returns the page that was asked for, and refuses a limit of 0", async () => {
+    const service = fakeService();
+    service.fetchContacts.mockResolvedValue(
+      ["a", "b", "c"].map((name) => ({ ...CONTACT, uid: name, fullName: name })),
+    );
+    const { client } = await connect(era, service);
+    const page = await client.callTool({
+      name: "list_contacts",
+      arguments: { addressBook: "book1", limit: 1, offset: 1 },
+    });
+    expect(page.structuredContent).toMatchObject({ contacts: [{ uid: "b" }], count: 1, total: 3 });
+
+    service.fetchContacts.mockClear();
+    await client
+      .callTool({ name: "list_contacts", arguments: { addressBook: "book1", limit: 0 } })
+      .then(
+        (result) => expect(result.isError).toBe(true),
+        () => undefined,
+      );
+    expect(service.fetchContacts).not.toHaveBeenCalled();
+  });
+});

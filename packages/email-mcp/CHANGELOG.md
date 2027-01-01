@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.4.0 (2027-01-01)
+
+- **Optional GitHub sign-in over HTTP** (#247, #248), so the server can be put on a public URL. Off by default. See [docs/oauth.md](../../docs/oauth.md).
+- Requires `@miguelarios/pim-core` 2.4.0.
+
 ## 2.3.0 (2026-12-25)
 
 Speed and reliability. Times are from a test bench 120 ms from the mail server.

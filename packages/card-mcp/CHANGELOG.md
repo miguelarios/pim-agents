@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.0.0 (2027-01-01)
+
+- **Breaking: `list_contacts` returns 100 contacts at a time** (#238, #252), sorted by name, instead of the whole address book. The new `total` says how many match, and the new optional `limit` and `offset` reach the rest. A caller that relies on getting everything has to pass a `limit` above `total`.
+- **Listing and searching contacts leaves the photos on the server** (#230, #251): 0.26 MB instead of 3.2 MB for 605 contacts, one in five with a photo. New optional `CARDDAV_PARTIAL_CARDS=off` turns this off, for a server that answers such a request wrongly.
+- **`list_groups` downloads only the groups** (#240, #251). An account without any still reads its address books once.
+- **Optional GitHub sign-in over HTTP** (#247, #248), so the server can be put on a public URL. Off by default. See [docs/oauth.md](../../docs/oauth.md).
+- **Contacts queries reuse the open connection** (#239, #250) instead of opening a new one each, which saves about two round trips per query to a distant server. A query that finds its connection just closed is sent once more; nothing that writes ever is.
+- Requires `@miguelarios/pim-core` 2.4.0.
+
 ## 1.1.4 (2026-12-25)
 
 Speed. Times are from a test bench.

@@ -230,7 +230,7 @@ CARDDAV_PASS=your-app-password
 docker run -d --name card-mcp --restart unless-stopped \
   --env-file card.env \
   -p 127.0.0.1:3003:3000 \
-  ghcr.io/miguelarios/card-mcp:1.1.3
+  ghcr.io/miguelarios/card-mcp:2.0.0
 ```
 
 Or in Compose:
@@ -238,7 +238,7 @@ Or in Compose:
 ```yaml
 services:
   card-mcp:
-    image: ghcr.io/miguelarios/card-mcp:1.1.3
+    image: ghcr.io/miguelarios/card-mcp:2.0.0
     restart: unless-stopped
     env_file: card.env
     ports:
@@ -258,7 +258,7 @@ The endpoint is `http://127.0.0.1:3003/mcp`.
         "run", "-i", "--rm",
         "--env-file", "/absolute/path/to/card.env",
         "-e", "PIM_MCP_TRANSPORT=stdio",
-        "ghcr.io/miguelarios/card-mcp:1.1.3"
+        "ghcr.io/miguelarios/card-mcp:2.0.0"
       ]
     }
   }
@@ -295,7 +295,7 @@ services:
 
   card-mcp:
     <<: *mcp
-    image: ghcr.io/miguelarios/card-mcp:1.1.3
+    image: ghcr.io/miguelarios/card-mcp:2.0.0
     env_file: card.env
     ports: ["127.0.0.1:3003:3000"]
 
