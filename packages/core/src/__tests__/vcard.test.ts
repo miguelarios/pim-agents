@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { type Contact, buildVCard, normalizeType, parseVCard } from "../vcard.js";
+import {
+  CONTACT_PROPERTIES,
+  type Contact,
+  buildVCard,
+  normalizeType,
+  parseVCard,
+} from "../vcard.js";
 
 const SAMPLE_VCARD = `BEGIN:VCARD
 VERSION:3.0
@@ -922,5 +928,45 @@ describe("preferred values survive a round trip (#144)", () => {
     expect(rebuilt).toContain("ADR;TYPE=home,pref:");
     expect(rebuilt).toContain("URL;TYPE=pref:https://example.com");
     expect(parseVCard(rebuilt).emails).toEqual(parseVCard(IOS).emails);
+  });
+});
+
+describe("CONTACT_PROPERTIES", () => {
+  it("is all a card needs to parse the same, apart from its photo and other properties", () => {
+    const lines = [
+      "VERSION:3.0",
+      "UID:1",
+      "FN:Ada",
+      "N:Lovelace;Ada;M;Dr;Jr",
+      "item1.EMAIL;type=pref:a@x.io",
+      "item1.X-ABLabel:School",
+      "TEL:1",
+      "ADR;TYPE=home:;;1 Main;Town;TX;1;USA",
+      "URL:https://x.io",
+      "ORG:Acme;Eng",
+      "TITLE:t",
+      "ROLE:r",
+      "NICKNAME:n",
+      "BDAY:1990-01-02",
+      "CATEGORIES:a,b",
+      "NOTE:n",
+      "X-SOCIALPROFILE;type=twitter;x-user=ada:https://t.co/ada",
+      "X-ADDRESSBOOKSERVER-KIND:group",
+      "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:2",
+      "MEMBER:urn:uuid:3",
+      "PHOTO:AAAA",
+      "X-CUSTOM:1",
+    ];
+    const card = (of: string[]) => parseVCard(["BEGIN:VCARD", ...of, "END:VCARD"].join("\r\n"));
+    const whole = card(lines);
+    // A field missing here is one that CONTACT_PROPERTIES may be missing too.
+    expect(Object.entries(whole).filter(([, value]) => value === undefined)).toEqual([]);
+    const name = (line: string) =>
+      line
+        .split(/[:;]/)[0]
+        .replace(/^item1\./, "")
+        .toUpperCase();
+    const named = card(lines.filter((line) => CONTACT_PROPERTIES.includes(name(line))));
+    expect(named).toEqual({ ...whole, photo: undefined, otherProperties: [] });
   });
 });

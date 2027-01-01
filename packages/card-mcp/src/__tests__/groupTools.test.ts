@@ -62,6 +62,7 @@ function fakeService() {
     ]),
     findAddressBook: vi.fn(async (ref: string) => (ref === "Work" ? "/w/" : "/p/")),
     fetchContacts: vi.fn(async (url: string) => byUrl[url] ?? []),
+    fetchGroups: vi.fn(async (url: string) => (byUrl[url] ?? []).filter((c) => c.kind === "group")),
     fetchBook: vi.fn(async (url: string) =>
       (byUrl[url] ?? []).map((contact) => ({ contact, located: locate(url, contact) })),
     ),

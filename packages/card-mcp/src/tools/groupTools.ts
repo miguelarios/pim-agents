@@ -168,10 +168,8 @@ export const GROUP_TOOLS: ReadonlyArray<ToolDef<ContactsBackend>> = [
     handler: async (args: ListArgs, service) => {
       try {
         const books = await booksToSearch(args.addressBook, service);
-        const contacts = await readAcrossBooks(books, (url) =>
-          service.fetchContacts(url, { detailLevel: "summary" }),
-        );
-        const groups = contacts.filter(isGroup).map((g) => ({
+        const found = await readAcrossBooks(books, (url) => service.fetchGroups(url));
+        const groups = found.map((g) => ({
           uid: g.uid,
           name: g.fullName,
           memberCount: g.members?.length ?? 0,

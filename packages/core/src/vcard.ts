@@ -189,6 +189,44 @@ export function normalizeType(raw: string | undefined): string | undefined {
   return tokens.join("/");
 }
 
+/** Read into fields of their own on a group, and kept as `otherProperties` on anyone else. */
+const GROUP_PROPERTIES = [
+  "KIND",
+  "MEMBER",
+  "X-ADDRESSBOOKSERVER-KIND",
+  "X-ADDRESSBOOKSERVER-MEMBER",
+] as const;
+
+/** Read into fields of their own on every contact. */
+const PARSED_PROPERTIES = [
+  "VERSION",
+  "UID",
+  "FN",
+  "N",
+  "EMAIL",
+  "TEL",
+  "ORG",
+  "TITLE",
+  "NOTE",
+  "ADR",
+  "URL",
+  "BDAY",
+  "NICKNAME",
+  "CATEGORIES",
+  "ROLE",
+  "X-ABLABEL",
+  "X-SOCIALPROFILE",
+] as const;
+
+/**
+ * Every vCard property {@link parseVCard} reads into a field, except `PHOTO`.
+ * A card cut down to these parses to the same contact without its `photo` and
+ * `otherProperties`, so a caller that wants neither can ask a server for just these.
+ */
+export const CONTACT_PROPERTIES: readonly string[] = [...PARSED_PROPERTIES, ...GROUP_PROPERTIES];
+
+const NOT_OTHER: ReadonlySet<string> = new Set(["BEGIN", "END", "PHOTO", ...PARSED_PROPERTIES]);
+
 export function parseVCard(data: string): Contact {
   const lines = unfoldLines(data);
   const abLabels = buildAbLabelMap(lines);
@@ -245,40 +283,12 @@ export function parseVCard(data: string): Contact {
     }
   }
 
-  const KNOWN = new Set([
-    "BEGIN",
-    "END",
-    "VERSION",
-    "UID",
-    "FN",
-    "N",
-    "EMAIL",
-    "TEL",
-    "ORG",
-    "TITLE",
-    "NOTE",
-    "ADR",
-    "URL",
-    "BDAY",
-    "NICKNAME",
-    "CATEGORIES",
-    "ROLE",
-    "X-ABLABEL",
-    "X-SOCIALPROFILE",
-    "PHOTO",
-  ]);
-  const GROUP_PROPS = new Set([
-    "KIND",
-    "MEMBER",
-    "X-ADDRESSBOOKSERVER-KIND",
-    "X-ADDRESSBOOKSERVER-MEMBER",
-  ]);
   const otherProperties: string[] = [];
   for (const rawLine of lines) {
     const { canonical: line } = stripItemPrefix(rawLine);
     const propName = line.split(/[:;]/)[0].toUpperCase();
-    if (KNOWN.has(propName) || APPLE_INTERNAL_PROPS.has(propName)) continue;
-    if (kind === "group" && GROUP_PROPS.has(propName)) continue;
+    if (NOT_OTHER.has(propName) || APPLE_INTERNAL_PROPS.has(propName)) continue;
+    if (kind === "group" && (GROUP_PROPERTIES as readonly string[]).includes(propName)) continue;
     if (rawLine.trim()) {
       otherProperties.push(rawLine);
     }

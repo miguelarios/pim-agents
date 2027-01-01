@@ -36,6 +36,7 @@ export {
   type TypedValue,
   type PostalAddress,
   type SocialProfile,
+  CONTACT_PROPERTIES,
   buildVCard,
   isGroup,
   parseVCard,

@@ -895,7 +895,7 @@ describe("CardDavService", () => {
       const request = client.addressBookQuery.mock.calls[0][0];
       expect(request.url).toBe(BOOK);
       expect(request.depth).toBe("1");
-      expect(request.props).toEqual({ "d:getetag": {}, "card:address-data": {} });
+      expect(Object.keys(request.props)).toEqual(["d:getetag", "card:address-data"]);
       expect(request.filters._attributes).toEqual({ test: "anyof" });
       const propFilters = request.filters["prop-filter"];
       expect(propFilters.map((f: any) => f._attributes.name)).toEqual([
@@ -933,14 +933,13 @@ describe("CardDavService", () => {
       expect(summary.otherProperties).toEqual([]);
     });
 
-    it("fetches the whole book for an empty query without asking the server", async () => {
+    it("asks for the whole book, unfiltered, for an empty query", async () => {
       const client = await mockClient();
-      client.fetchVCards.mockResolvedValueOnce([
-        { url: `${BOOK}1.vcf`, etag: '"e"', data: card("1", "Ada") },
-      ]);
+      client.addressBookQuery.mockResolvedValueOnce([hit("/dav/contacts/1.vcf", card("1", "Ada"))]);
       const results = await service.searchContacts(BOOK, "   ");
       expect(results.map((c) => c.uid)).toEqual(["1"]);
-      expect(client.addressBookQuery).not.toHaveBeenCalled();
+      expect(client.addressBookQuery.mock.calls[0][0]).not.toHaveProperty("filters");
+      expect(client.fetchVCards).not.toHaveBeenCalled();
     });
 
     it("resolves relative hrefs against the server, and skips the collection's own entry", async () => {
@@ -997,16 +996,19 @@ describe("CardDavService", () => {
 
     it("falls back to the whole book when the server rejects the REPORT, and does not ask again", async () => {
       const client = await mockClient();
-      client.addressBookQuery.mockRejectedValueOnce(
-        new Error("Collection query failed: 501 Not Implemented. "),
-      );
+      // Once for partial cards and once for whole ones.
+      for (let i = 0; i < 2; i++) {
+        client.addressBookQuery.mockRejectedValueOnce(
+          new Error("Collection query failed: 501 Not Implemented. "),
+        );
+      }
       client.fetchVCards.mockResolvedValue([
         { url: `${BOOK}1.vcf`, etag: '"e"', data: card("1", "Ada Lovelace") },
         { url: `${BOOK}2.vcf`, etag: '"e"', data: card("2", "Grace Hopper") },
       ]);
       expect((await service.searchContacts(BOOK, "grace")).map((c) => c.uid)).toEqual(["2"]);
       expect((await service.searchContacts(BOOK, "ada")).map((c) => c.uid)).toEqual(["1"]);
-      expect(client.addressBookQuery).toHaveBeenCalledTimes(1);
+      expect(client.addressBookQuery).toHaveBeenCalledTimes(2);
       expect(client.fetchVCards).toHaveBeenCalledTimes(2);
       client.fetchVCards.mockResolvedValue([]);
     });
@@ -1815,13 +1817,12 @@ describe("CardDavService detailLevel", () => {
   ].join("\r\n");
 
   it('fetchContacts with detailLevel="summary" drops otherProperties and photo', async () => {
-    const service = new CardDavService({
-      url: "https://x",
-      username: "u",
-      password: "p",
-    });
+    const service = new CardDavService({ url: "https://x", username: "u", password: "p" });
+    // A server that ignores the request for part of a card and sends it whole.
     (service as any).client = {
-      fetchVCards: vi.fn().mockResolvedValue([{ url: "x", data: sampleVCard, etag: "" }]),
+      addressBookQuery: vi
+        .fn()
+        .mockResolvedValue([{ href: "/book/1.vcf", props: { addressData: sampleVCard } }]),
     };
     const contacts = await service.fetchContacts("book", { detailLevel: "summary" });
     expect(contacts).toHaveLength(1);
@@ -1845,13 +1846,12 @@ describe("CardDavService detailLevel", () => {
   });
 
   it("fetchContacts defaults to summary when detailLevel omitted", async () => {
-    const service = new CardDavService({
-      url: "https://x",
-      username: "u",
-      password: "p",
-    });
+    const service = new CardDavService({ url: "https://x", username: "u", password: "p" });
+    // A server that ignores the request for part of a card and sends it whole.
     (service as any).client = {
-      fetchVCards: vi.fn().mockResolvedValue([{ url: "x", data: sampleVCard, etag: "" }]),
+      addressBookQuery: vi
+        .fn()
+        .mockResolvedValue([{ href: "/book/1.vcf", props: { addressData: sampleVCard } }]),
     };
     const contacts = await service.fetchContacts("book");
     expect(contacts[0].otherProperties).toEqual([]);

@@ -33,6 +33,7 @@ function fakeService() {
       .fn()
       .mockImplementation(async (ref: string) => ({ displayName: ref, url: ref })),
     fetchContacts: vi.fn().mockResolvedValue([CONTACT]),
+    fetchGroups: vi.fn(),
     fetchBook: vi
       .fn()
       .mockResolvedValue([
@@ -392,8 +393,7 @@ describe.each<Era>(["legacy", "modern"])("card-mcp group tools over the wire (%s
 
   it("lists groups with member counts through the real schema", async () => {
     const service = fakeService();
-    service.fetchContacts.mockResolvedValue([
-      CONTACT,
+    service.fetchGroups.mockResolvedValue([
       { ...CONTACT, uid: "g1", fullName: "Book Club", kind: "group", members: ["u1", "x"] },
     ]);
     const { client } = await connect(era, service);
