@@ -267,7 +267,7 @@ npx -y @miguelarios/card-mcp
 
 The endpoint is `/mcp`, and `GET /healthz` answers `ok` for container health checks without touching the mail or DAV server. Both protocol eras are served: 2026-07-28 requests statelessly, 2025-era clients in a session, so the confirmation prompt reaches them as it does over stdio.
 
-**The HTTP server does no authentication.** Anyone who can reach the port can read and send your mail. Keep it on loopback or a private network, and put an OAuth proxy in front of it before exposing it any further. The server logs a warning when it is bound beyond loopback.
+**The HTTP server does no authentication unless you set up sign-in.** Without it, anyone who can reach the port can read and send your mail, so keep it on loopback or a private network; the server logs a warning when it is bound beyond loopback. To expose one, for example as a claude.ai custom connector, turn on [GitHub sign-in](docs/oauth.md): five environment variables, and only the GitHub accounts you list get in.
 
 ### Running in Docker
 

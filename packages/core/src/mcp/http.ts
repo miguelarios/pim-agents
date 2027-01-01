@@ -3,6 +3,7 @@ import { type IncomingMessage, type ServerResponse, createServer } from "node:ht
 import type { AddressInfo } from "node:net";
 import { Readable } from "node:stream";
 import {
+  type AuthInfo,
   type McpServerFactory,
   WebStandardStreamableHTTPServerTransport,
   createMcpHandler,
@@ -11,6 +12,7 @@ import {
 } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { ConfigurationError } from "../errors.js";
+import { type OAuthGate, createOAuthGate, loadOAuthConfig } from "./oauth.js";
 
 /**
  * Serving the PIM servers over Streamable HTTP, next to stdio.
@@ -29,8 +31,9 @@ import { ConfigurationError } from "../errors.js";
  *   reads to decide whether to ask at all, likewise only exist on the instance
  *   that saw `initialize`.
  *
- * No authentication is performed here. Exposed beyond loopback, this endpoint
- * belongs behind an OAuth proxy.
+ * Requests are only authenticated when an {@link OAuthGate} is passed in, which
+ * `serve` does when the sign-in variables are set (see `oauth.ts`). Without it,
+ * the endpoint belongs on loopback or a private network.
  */
 
 /** Where the MCP endpoint is served. */
@@ -93,6 +96,8 @@ export interface HttpHandlerOptions {
   onerror?: (error: Error) => void;
   /** Close a 2025-era session after this long without a request. */
   sessionIdleMs?: number;
+  /** Requires sign-in on the MCP endpoint and serves the sign-in routes. */
+  auth?: OAuthGate;
 }
 
 /** A web-standard handler for the MCP endpoint, independent of any HTTP server. */
@@ -106,6 +111,8 @@ export interface PimHttpHandler {
 interface LegacySession {
   transport: WebStandardStreamableHTTPServerTransport;
   lastSeen: number;
+  /** The signed-in account that opened it; `undefined` without sign-in. */
+  owner: unknown;
 }
 
 function jsonRpcError(status: number, code: number, message: string): Response {
@@ -141,19 +148,22 @@ export function createHttpHandler(
   );
   sweep.unref();
 
-  const openLegacySession = async (request: Request): Promise<Response> => {
+  const openLegacySession = async (
+    request: Request,
+    authInfo: AuthInfo | undefined,
+  ): Promise<Response> => {
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (id) => {
-        sessions.set(id, { transport, lastSeen: Date.now() });
+        sessions.set(id, { transport, lastSeen: Date.now(), owner: authInfo?.extra?.userId });
       },
     });
     transport.onclose = () => {
       if (transport.sessionId) sessions.delete(transport.sessionId);
     };
-    const product = await factory({ era: "legacy", requestInfo: request });
+    const product = await factory({ era: "legacy", requestInfo: request, authInfo });
     await product.connect(transport);
-    return transport.handleRequest(request);
+    return transport.handleRequest(request, { authInfo });
   };
 
   const fetch = async (request: Request): Promise<Response> => {
@@ -163,6 +173,8 @@ export function createHttpHandler(
       return new Response("ok", { status: 200 });
     }
     if (url.pathname !== MCP_HTTP_PATH) {
+      const answer = await options.auth?.route(request);
+      if (answer) return answer;
       return new Response("Not Found", { status: 404 });
     }
 
@@ -173,23 +185,36 @@ export function createHttpHandler(
       return jsonRpcError(403, -32000, "Forbidden: origin not allowed.");
     }
 
+    let authInfo: AuthInfo | undefined;
+    if (options.auth) {
+      const caller = await options.auth.authenticate(request);
+      if (caller instanceof Response) return caller;
+      authInfo = caller;
+    }
+
     try {
       const sessionId = request.headers.get("mcp-session-id");
       if (sessionId !== null) {
         const session = sessions.get(sessionId);
-        if (!session) return jsonRpcError(404, -32001, "Session not found.");
+        if (!session || session.owner !== authInfo?.extra?.userId) {
+          return jsonRpcError(404, -32001, "Session not found.");
+        }
         session.lastSeen = Date.now();
-        return await session.transport.handleRequest(request);
+        return await session.transport.handleRequest(request, { authInfo });
       }
 
-      if (!(await isLegacyRequest(request))) return await modern.fetch(request);
+      if (!(await isLegacyRequest(request))) {
+        return await modern.fetch(request, { authInfo });
+      }
 
       if (request.method === "POST") {
         const body = await request
           .clone()
           .json()
           .catch(() => undefined);
-        if (isInitializeRequest(body)) return await openLegacySession(request);
+        if (isInitializeRequest(body)) {
+          return await openLegacySession(request, authInfo);
+        }
       }
       return jsonRpcError(400, -32000, "Bad Request: no valid session ID provided.");
     } catch (error) {
@@ -327,11 +352,17 @@ export async function serve(
     return handle;
   }
 
-  const handle = await serveHttp(factory, { ...config, onerror });
+  const oauth = loadOAuthConfig(options.env);
+  const log = (message: string) => console.error(`[${name}] ${message}`);
+  const auth = oauth && createOAuthGate(oauth, { name, mcpPath: MCP_HTTP_PATH, log });
+
+  const handle = await serveHttp(factory, { ...config, onerror, auth });
   console.error(`[${name}] Server started on ${handle.url.href}`);
-  if (!LOOPBACK.has(config.host)) {
+  if (oauth) {
+    log(`GitHub sign-in required, public address ${new URL(MCP_HTTP_PATH, oauth.publicUrl).href}`);
+  } else if (!LOOPBACK.has(config.host)) {
     console.error(
-      `[${name}] Listening beyond loopback with no authentication — put an OAuth proxy in front of it.`,
+      `[${name}] Listening beyond loopback with no authentication — set up GitHub sign-in (docs/oauth.md) or put an OAuth proxy in front of it.`,
     );
   }
   return handle;

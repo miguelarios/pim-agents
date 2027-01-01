@@ -42,7 +42,7 @@ The examples below follow these conventions:
   history and `docker inspect`. Keep these files out of version control.
 - **Ports are published on `127.0.0.1` only**, as 3001 (email), 3002 (calendar) and 3003
   (contacts), so they are reachable from this machine alone. **The servers do no
-  authentication** — see [Exposing a server beyond your machine](#exposing-a-server-beyond-your-machine).
+  authentication by default** — see [Exposing a server beyond your machine](#exposing-a-server-beyond-your-machine).
 - **Pin an exact version tag.** `latest`, `1` and `1.1` also exist and follow the newest
   release, but a pinned tag is what keeps a restart from changing the server under you. A
   version tag is normally built once; if it is ever rebuilt, its dependencies and Node base
@@ -338,16 +338,16 @@ curl -s http://127.0.0.1:3001/healthz    # ok
 
 ## Exposing a server beyond your machine
 
-**These servers do no authentication.** Anyone who can reach the port can read and send your
-mail and change your calendars and contacts. Publishing on `127.0.0.1` is what keeps the
+**These servers do no authentication unless you set up sign-in.** Without it, anyone who can
+reach the port can read and send your mail and change your calendars and contacts. Publishing on `127.0.0.1` is what keeps the
 examples above safe.
 
 - **Another machine on your network** — publish on a private interface address instead of
   `127.0.0.1`, and only on a network you trust.
 - **A cloud client** such as a claude.ai custom connector — it connects from the internet, so
-  the server needs a public HTTPS address **and** an OAuth proxy in front, for example
-  [mcp-auth-proxy](https://github.com/sigbit/mcp-auth-proxy) behind your reverse proxy. Do not
-  publish the server's port at all in that setup; let the proxy reach it over a Docker network.
+  the server needs a public HTTPS address behind your reverse proxy **and**
+  [GitHub sign-in](oauth.md). Do not publish the server's port at all in that setup; let the
+  proxy reach it over a Docker network.
 - **Browser-based clients** send an `Origin` header, which is refused with `403` unless listed
   in `PIM_MCP_HTTP_ALLOWED_ORIGINS` (comma-separated). Non-browser clients send none and are
   unaffected.
