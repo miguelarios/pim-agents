@@ -8,7 +8,7 @@
 
 ## list_contacts
 
-List or search contacts. Returns all contacts if no query provided, or filters by name/email/phone/org when query is given. With no `addressBook`, every book is read and each contact carries an `addressBook` label naming the book it came from.
+List contacts, or search them by name/email/phone/org with a `query`. Returns at most `limit` contacts, sorted by name. `total` is how many there are in all: while `offset + count` is less, call again with a higher `offset`. With no `addressBook`, every book is read and each contact carries an `addressBook` label naming the book it came from.
 
 **Parameters**
 
@@ -18,13 +18,16 @@ List or search contacts. Returns all contacts if no query provided, or filters b
 | `addressBook` | string | | Address book URL or display name (e.g. `Work`). If omitted, every address book in the account is searched. |
 | `detailLevel` | `"summary"` \| `"full"` | | Level of detail. `summary` (default) omits photo binary and raw `otherProperties`. `full` returns the complete parsed vCard shape. |
 | `includeGroups` | boolean | | Include contact groups (`kind: "group"`) in the results. Default `false`: groups are listed by `list_groups`. |
+| `limit` | integer | | Most contacts to return. Default `100`. |
+| `offset` | integer | | Contacts to skip, for the next page. Default `0`. |
 
 **Output**
 
 ```ts
 {
   contacts: Contact[];
-  count: number;
+  count: number;  // returned here
+  total: number;  // matching in all
 }
 ```
 

@@ -63,9 +63,11 @@ export const contactSchema = v.object({
   otherProperties: v.array(v.string()),
 });
 
+/** One page: `count` contacts of the `total` that match. */
 export const contactListSchema = v.object({
   contacts: v.array(contactSchema),
   count: v.number(),
+  total: v.number(),
 });
 
 export const writeResultSchema = v.object({

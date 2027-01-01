@@ -899,6 +899,64 @@ describe("list_contacts and groups", () => {
 
   it("includes groups on request", async () => {
     const res = await callTool("list_contacts", { includeGroups: true }, service());
-    expect(res.structuredContent.contacts.map((c: any) => c.uid)).toEqual(["p", "g"]);
+    expect(res.structuredContent.contacts.map((c: any) => c.uid)).toEqual(["g", "p"]);
+  });
+});
+
+describe("list_contacts pages", () => {
+  const mk = (uid: string, fullName: string, kind?: "group") => ({
+    uid,
+    fullName,
+    ...(kind ? { kind, members: [] } : {}),
+    emails: [],
+    phones: [],
+    addresses: [],
+    urls: [],
+    otherProperties: [],
+  });
+  const serviceWith = (...books: Array<Array<ReturnType<typeof mk>>>) => ({
+    listAddressBooks: vi
+      .fn()
+      .mockResolvedValue(books.map((_, i) => ({ url: `${i}`, displayName: `Book ${i}` }))),
+    fetchContacts: vi.fn(async (url: string) => [...books[Number(url)]]),
+    searchContacts: vi.fn(async (url: string) => [...books[Number(url)]]),
+  });
+  const many = Array.from({ length: 250 }, (_, i) => mk(`u${i}`, `Person ${1000 - i}`));
+  const uids = (res: any) => res.structuredContent.contacts.map((c: any) => c.uid);
+
+  it.each([{}, { query: "person" }])("returns 100 and the total by default (%o)", async (args) => {
+    const res = await callTool("list_contacts", args, serviceWith(many));
+    expect(res.structuredContent).toMatchObject({ count: 100, total: 250 });
+    expect(uids(res)).toHaveLength(100);
+  });
+
+  it("reaches every contact once, whatever order the server lists them in", async () => {
+    const seen: string[] = [];
+    for (let offset = 0; offset < 250; offset += 60) {
+      const listed = offset % 120 === 0 ? many : [...many].reverse();
+      const res = await callTool("list_contacts", { limit: 60, offset }, serviceWith(listed));
+      expect(res.structuredContent.total).toBe(250);
+      seen.push(...uids(res));
+    }
+    expect(seen).toHaveLength(250);
+    expect(new Set(seen).size).toBe(250);
+  });
+
+  it("returns everything for a limit above the total, and nothing past the end", async () => {
+    const all = await callTool("list_contacts", { limit: 1000 }, serviceWith(many));
+    expect(all.structuredContent).toMatchObject({ count: 250, total: 250 });
+    const none = await callTool("list_contacts", { offset: 250 }, serviceWith(many));
+    expect(none.structuredContent).toEqual({ contacts: [], count: 0, total: 250 });
+  });
+
+  it("sorts by name across books, and the same name by UID", async () => {
+    const service = serviceWith([mk("2", "bo"), mk("z", "Élan")], [mk("1", "Bo"), mk("a", "Al")]);
+    expect(uids(await callTool("list_contacts", {}, service))).toEqual(["a", "1", "2", "z"]);
+  });
+
+  it("does not count the groups it leaves out", async () => {
+    const service = serviceWith([mk("p", "P"), mk("g", "G", "group")]);
+    const res = await callTool("list_contacts", {}, service);
+    expect(res.structuredContent).toMatchObject({ count: 1, total: 1 });
   });
 });

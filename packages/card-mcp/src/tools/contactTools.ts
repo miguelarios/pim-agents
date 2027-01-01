@@ -140,11 +140,30 @@ const TARGET_BOOK_PROP = {
     "Target address book URL or display name (e.g. 'Work'). Must differ from the source.",
 } as const;
 
+/** What `list_contacts` returns unless asked for more: a screenful, not an address book. */
+const DEFAULT_LIMIT = 100;
+
+const byName = new Intl.Collator("en", { sensitivity: "base" });
+
+/**
+ * By name, then by what makes a contact unique. Paging needs an order that is
+ * the same on every call, and a server promises none.
+ */
+function inListOrder(
+  a: Contact & { addressBook: string },
+  b: Contact & { addressBook: string },
+): number {
+  const [idA, idB] = [a, b].map((c) => `${c.uid}\n${c.addressBook}`);
+  return byName.compare(a.fullName, b.fullName) || (idA < idB ? -1 : idA > idB ? 1 : 0);
+}
+
 type ListArgs = {
   query?: string;
   addressBook?: string;
   detailLevel?: "summary" | "full";
   includeGroups?: boolean;
+  limit?: number;
+  offset?: number;
 };
 type GetArgs = { uid: string; addressBook?: string; detailLevel?: "summary" | "full" };
 /**
@@ -204,7 +223,7 @@ export const CONTACT_TOOLS: ReadonlyArray<ToolDef<ContactsBackend>> = [
     name: "list_contacts",
     title: "List Contacts",
     description:
-      "List or search contacts. Returns all contacts if no query provided, or filters by name/email/phone/org when query is given.",
+      "List contacts, or search them by name/email/phone/org with a query. Returns at most 100, sorted by name; `total` says how many there are, and limit and offset get the rest.",
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,
@@ -226,6 +245,16 @@ export const CONTACT_TOOLS: ReadonlyArray<ToolDef<ContactsBackend>> = [
           description:
             "Include contact groups (kind='group') in the results. Default false: groups are listed by list_groups.",
         },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          description: `Most contacts to return. Default ${DEFAULT_LIMIT}.`,
+        },
+        offset: {
+          type: "integer",
+          minimum: 0,
+          description: "Contacts to skip, for the next page. Default 0.",
+        },
       },
     },
     outputSchema: contactListSchema,
@@ -239,8 +268,12 @@ export const CONTACT_TOOLS: ReadonlyArray<ToolDef<ContactsBackend>> = [
             ? service.searchContacts(url, query, { detailLevel })
             : service.fetchContacts(url, { detailLevel }),
         );
-        const contacts = args.includeGroups ? all : all.filter((c) => !isGroup(c));
-        return structured({ contacts, count: contacts.length });
+        const matching = args.includeGroups ? all : all.filter((c) => !isGroup(c));
+        const offset = args.offset ?? 0;
+        const contacts = matching
+          .sort(inListOrder)
+          .slice(offset, offset + (args.limit ?? DEFAULT_LIMIT));
+        return structured({ contacts, count: contacts.length, total: matching.length });
       } catch (err) {
         return toolError(err);
       }
