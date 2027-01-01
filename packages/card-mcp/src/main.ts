@@ -37,6 +37,8 @@ export async function startServer(): Promise<void> {
     serverSearch: process.env.CARDDAV_SERVER_SEARCH?.toLowerCase() !== "off",
     // The same, for a server whose etags do not change with every edit.
     bookCache: process.env.CARDDAV_BOOK_CACHE?.toLowerCase() !== "off",
+    // And for a server that leaves out more than the photos when asked for part of a card.
+    partialCards: process.env.CARDDAV_PARTIAL_CARDS?.toLowerCase() !== "off",
   });
 
   // PIM_MCP_TRANSPORT picks stdio or Streamable HTTP; either way the entry

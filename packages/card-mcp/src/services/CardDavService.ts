@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import {
+  CONTACT_PROPERTIES,
   type CardDavConfig,
   ConnectionError,
   type Contact,
@@ -238,6 +239,37 @@ function conventionalCardUrl(bookUrl: URL, uid: string): string | undefined {
   return `${bookUrl.origin}${bookUrl.pathname.replace(/\/*$/, "/")}${uid}.vcf`;
 }
 
+/** Cards that are a group in either spelling, vCard 4's or Apple's. */
+const IS_GROUP: AddressBookFilter = {
+  _attributes: { test: "anyof" },
+  "prop-filter": ["KIND", "X-ADDRESSBOOKSERVER-KIND"].map((name) => ({
+    _attributes: { name },
+    "text-match": {
+      _attributes: { collation: "i;unicode-casemap", "match-type": "contains" },
+      _text: "group",
+    },
+  })),
+};
+
+/**
+ * The part of a card that a summary shows, as RFC 6352 §10.4 has a request name
+ * it: everything but the photo and the properties nothing here reads.
+ */
+const SUMMARY_DATA = { prop: CONTACT_PROPERTIES.map((name) => ({ _attributes: { name } })) };
+
+/**
+ * Whether a server cutting a card down may have changed what is left. sabre/dav
+ * writes the rest out anew. It then escapes these properties differently from the
+ * card as stored (a URL saved as `a\,b` comes back as `a\\,b`), and joins a social
+ * profile's types into one list. Found by comparing both answers over every
+ * property read here; the others mean the same either way.
+ */
+function mayBeRewritten(card: string): boolean {
+  return /^(?:[\w-]+\.)?(?:(?:UID|URL|X-ABLABEL|X-SOCIALPROFILE)[;:].*\\|X-SOCIALPROFILE;[^:]*,)/im.test(
+    card.replace(/\r?\n[ \t]/g, ""),
+  );
+}
+
 /** An email as the resolve result reports it: the address, and its type when it has one. */
 function emailFields(email: TypedValue): { email: string; emailType?: string } {
   return email.type ? { email: email.value, emailType: email.type } : { email: email.value };
@@ -292,6 +324,13 @@ export interface CardDavServiceOptions {
    * On by default.
    */
   bookCache?: boolean;
+  /**
+   * Whether to ask for only the properties a summary shows where nothing else is
+   * needed, rather than for whole cards with their photos. On by default; a server
+   * that rejects such a request is sent the usual one, and this is for one that
+   * answers it wrongly.
+   */
+  partialCards?: boolean;
 }
 
 /**
@@ -312,11 +351,20 @@ export class CardDavService implements ContactsBackend {
    */
   private serverSearch: boolean;
   private bookCache: BookCache | undefined;
+  /** Cleared for the session once a server rejects a request for part of a card. */
+  private partialCards: boolean;
+  /**
+   * Whether the server can find a group by its kind: `true` once it has found
+   * one, `false` once it has refused to look. Until then an empty answer may
+   * mean that it cannot, so it is checked against the whole book.
+   */
+  private findsGroups: boolean | undefined;
 
   constructor(config: CardDavConfig, opts: CardDavServiceOptions = {}) {
     this.config = config;
     this.serverSearch = opts.serverSearch ?? true;
     if (opts.bookCache ?? true) this.bookCache = new BookCache();
+    this.partialCards = opts.partialCards ?? true;
   }
 
   async connect(): Promise<void> {
@@ -674,22 +722,57 @@ export class CardDavService implements ContactsBackend {
     addressBookUrl: string,
     opts: { detailLevel?: DetailLevel } = {},
   ): Promise<Contact[]> {
-    const cache = opts.detailLevel === "full" ? undefined : this.bookCache;
-    const book = collectionPath(addressBookUrl);
-    if (cache?.has(book)) {
-      const kept = cache.get(book, await this.listCards(addressBookUrl));
-      if (kept) return kept;
-    }
-    const entries = await this.fetchBook(addressBookUrl, opts);
-    const contacts = entries.map((entry) => entry.contact);
-    // The etags are the ones sent along with the cards, so a change made while
-    // this read was running cannot be filed under the wrong version.
-    cache?.keep(
-      book,
-      entries.map(({ located }) => ({ path: collectionPath(located.url), etag: located.etag })),
-      contacts,
+    const detailLevel = opts.detailLevel ?? "summary";
+    return (
+      (detailLevel === "summary" ? await this.keptContacts(addressBookUrl) : undefined) ??
+      (await this.readContacts(addressBookUrl, detailLevel))
     );
+  }
+
+  /** The book's contacts as last read, if the server says that nothing in it changed since. */
+  private async keptContacts(addressBookUrl: string): Promise<Contact[] | undefined> {
+    const book = collectionPath(addressBookUrl);
+    if (!this.bookCache?.has(book)) return undefined;
+    return this.bookCache.get(book, await this.listCards(addressBookUrl));
+  }
+
+  /** Reads a whole book, and keeps its summaries for {@link keptContacts}. */
+  private async readContacts(addressBookUrl: string, level: DetailLevel): Promise<Contact[]> {
+    const raw =
+      (await this.queryVCards(addressBookUrl, "all", level)) ??
+      (await this.fetchRawVCards(addressBookUrl));
+    const contacts = raw.map((v) => applyDetailLevel(parseVCard(v.data), level));
+    if (level === "summary") {
+      // The etags are the ones sent along with the cards, so a change made while
+      // this read was running cannot be filed under the wrong version.
+      this.bookCache?.keep(
+        collectionPath(addressBookUrl),
+        raw.map(({ url, etag }) => ({ path: collectionPath(url), etag })),
+        contacts,
+      );
+    }
     return contacts;
+  }
+
+  /**
+   * The groups in a book. Asks the server for just those, unless the book is kept
+   * from an earlier read and unchanged.
+   */
+  async fetchGroups(addressBookUrl: string): Promise<Contact[]> {
+    const kept = await this.keptContacts(addressBookUrl);
+    if (kept) return kept.filter(isGroup);
+    const queried =
+      this.findsGroups === false
+        ? undefined
+        : await this.queryVCards(addressBookUrl, IS_GROUP, "summary");
+    if (queried) {
+      const groups = queried
+        .map((v) => applyDetailLevel(parseVCard(v.data), "summary"))
+        .filter(isGroup);
+      if (groups.length > 0) this.findsGroups = true;
+      if (this.findsGroups) return groups;
+    }
+    return (await this.readContacts(addressBookUrl, "summary")).filter(isGroup);
   }
 
   /** Every card in a book with its etag, without bodies: a small fraction of reading the book. */
@@ -795,34 +878,56 @@ export class CardDavService implements ContactsBackend {
   }
 
   /**
-   * The cards in a book matching a filter, in one `addressbook-query`
-   * REPORT that carries the bodies back with it. `undefined` means the
-   * server could not be asked — the caller fetches the whole book instead.
+   * The cards in a book matching a filter, or with `"all"` every card, in one
+   * `addressbook-query` REPORT that carries the bodies back with it.
+   * `undefined` means the server could not be asked — the caller fetches the
+   * whole book instead.
+   *
+   * With `level` "summary" the cards come without what a summary leaves out,
+   * where the server supports that, so they must never be written back. Every
+   * card is only asked for that way: whole ones are {@link fetchRawVCards}'s job.
+   * It has to be this REPORT: sabre/dav, and so Nextcloud, answers a multiget
+   * for part of a card with the whole card.
    *
    * A rejected REPORT (tsdav reports any non-2xx as "Collection query
-   * failed") marks the server as not supporting the query for the rest of
-   * the session, unless its status is about this book or this moment (see
-   * {@link PASSING_FAILURE}). A 207 whose entries carry no `address-data` is treated the
-   * same way for this call: a server that answered without bodies has not
-   * answered the question, and returning nothing would read as "no match".
+   * failed") marks the server as not supporting partial cards, or if those
+   * were not asked for, the query, for the rest of the session, unless its
+   * status is about this book or this moment (see {@link PASSING_FAILURE}). A
+   * 207 whose entries carry no `address-data` is treated the same way for this
+   * call: a server that answered without bodies has not answered the question,
+   * and returning nothing would read as "no match".
    */
   private async queryVCards(
     addressBookUrl: string,
-    filter: AddressBookFilter,
+    filter: AddressBookFilter | "all",
+    level: DetailLevel = "full",
   ): Promise<RawVCard[] | undefined> {
-    if (!this.serverSearch) return undefined;
+    const partial = level === "summary" && this.partialCards;
+    if (!this.serverSearch || (filter === "all" && !partial)) return undefined;
     const client = await this.ensureConnected();
     let responses: Array<{ href?: string; props?: Record<string, any> }>;
     try {
       responses = await client.addressBookQuery({
         url: addressBookUrl,
-        props: { "d:getetag": {}, "card:address-data": {} },
-        filters: filter,
+        props: { "d:getetag": {}, "card:address-data": partial ? SUMMARY_DATA : {} },
+        // Without one, tsdav asks for the cards with an FN, as it does in fetchVCards.
+        ...(filter === "all" ? {} : { filters: filter }),
         depth: "1",
       });
     } catch (error) {
       if (error instanceof Error && /^Collection query failed/.test(error.message)) {
-        if (!PASSING_FAILURE.test(error.message)) this.serverSearch = false;
+        if (PASSING_FAILURE.test(error.message)) return undefined;
+        // RFC 6352 lets a server refuse to filter on a property. That says nothing
+        // about other queries, nor about partial cards.
+        if (filter === IS_GROUP) {
+          this.findsGroups = false;
+          return undefined;
+        }
+        if (partial) {
+          this.partialCards = false;
+          return this.queryVCards(addressBookUrl, filter, level);
+        }
+        this.serverSearch = false;
         return undefined;
       }
       throw toPimError(error instanceof Error ? error : new Error(String(error)));
@@ -840,7 +945,38 @@ export class CardDavService implements ContactsBackend {
         };
       });
     if (entries.some((e) => e.data === undefined)) return undefined;
-    return entries as RawVCard[];
+    return partial
+      ? this.withRewrittenCardsReread(addressBookUrl, entries as RawVCard[])
+      : (entries as RawVCard[]);
+  }
+
+  /**
+   * Partial cards with the few {@link mayBeRewritten} ones read again, whole.
+   * `undefined` when one of those could not be read.
+   */
+  private async withRewrittenCardsReread(
+    addressBookUrl: string,
+    cards: RawVCard[],
+  ): Promise<RawVCard[] | undefined> {
+    const doubtful = cards.filter((card) => mayBeRewritten(card.data)).map((card) => card.url);
+    if (doubtful.length === 0) return cards;
+    const client = await this.ensureConnected();
+    try {
+      const reread = await client.fetchVCards({
+        addressBook: { url: new URL(addressBookUrl, this.config.url).href } as any,
+        objectUrls: doubtful,
+      });
+      const whole = new Map(reread.map((card) => [collectionPath(card.url), card]));
+      return cards.map((card) => {
+        const { etag, data } = whole.get(collectionPath(card.url)) ?? {};
+        return data ? { url: card.url, etag, data } : card;
+      });
+    } catch (error) {
+      if (error instanceof Error && /^(Collection query|VCard fetch) failed/.test(error.message)) {
+        return undefined;
+      }
+      throw toPimError(error instanceof Error ? error : new Error(String(error)));
+    }
   }
 
   async createContact(addressBookUrl: string, contact: Contact): Promise<void> {
@@ -952,7 +1088,7 @@ export class CardDavService implements ContactsBackend {
     const detailLevel = opts.detailLevel ?? "summary";
     const longest = tokens.reduce((a, b) => (b.length > a.length ? b : a));
     const raw =
-      (await this.queryVCards(addressBookUrl, anyPropertyContains(longest))) ??
+      (await this.queryVCards(addressBookUrl, anyPropertyContains(longest), detailLevel)) ??
       (await this.fetchRawVCards(addressBookUrl));
     return raw
       .map((v) => parseVCard(v.data))

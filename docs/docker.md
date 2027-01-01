@@ -220,6 +220,8 @@ CARDDAV_PASS=your-app-password
 # CARDDAV_SERVER_SEARCH=off
 # Optional: reread whole address books on every call instead of only when they changed
 # CARDDAV_BOOK_CACHE=off
+# Optional: always ask for whole contact cards, photos included
+# CARDDAV_PARTIAL_CARDS=off
 ```
 
 ### Streamable HTTP

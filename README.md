@@ -198,7 +198,7 @@ Optional calendar env vars:
 }
 ```
 
-Optional contacts env vars: `CARDDAV_SERVER_SEARCH` — set to `off` to never search with a filtered `addressbook-query` REPORT and always fetch the whole book instead. A server that rejects the REPORT is fallen back from automatically; this is for one whose filter matching is wrong. `CARDDAV_BOOK_CACHE` — set to `off` to reread a whole address book on every call that needs it, rather than only when a card or its etag changed. This is for a server whose etags do not change with every edit.
+Optional contacts env vars: `CARDDAV_SERVER_SEARCH` — set to `off` to never search with a filtered `addressbook-query` REPORT and always fetch the whole book instead. A server that rejects the REPORT is fallen back from automatically; this is for one whose filter matching is wrong. `CARDDAV_BOOK_CACHE` — set to `off` to reread a whole address book on every call that needs it, rather than only when a card or its etag changed. This is for a server whose etags do not change with every edit. `CARDDAV_PARTIAL_CARDS` — set to `off` to always ask for whole cards, photos included, where a summary would do. A server that rejects the request for part of a card is fallen back from automatically; this is for one that answers it with something missing.
 
 ### Settings shared by all three
 
