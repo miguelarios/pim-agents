@@ -1,3 +1,15 @@
+/** The statuses of a server refusing a request because of how many it is getting. */
+export const TOO_MANY = new Set([429, 503]);
+
+/** Such a refusal where the caller would otherwise carry on without an answer. */
+export class TooManyRequests extends Error {}
+
+export const isTooMany = (error: unknown): boolean =>
+  error instanceof TooManyRequests ||
+  /^[\w ]+ failed: (?:\w+ returned )?(?:429|503)\b/.test(
+    error instanceof Error ? error.message : String(error),
+  );
+
 /**
  * `work` for every item, at most `limit` at a time, with the results in order.
  *

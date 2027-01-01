@@ -2618,6 +2618,50 @@ describe("calendarTools", () => {
       expect(() => v.parse(eventListSchema, result.structuredContent)).not.toThrow();
     });
 
+    it.each(["summary", "full"])(
+      "list_events (%s) reads the calendars more slowly when the server refuses so many at once",
+      async (detailLevel) => {
+        const names = ["a", "b", "c", "d", "e", "f"];
+        mockService.listReachableCalendars.mockResolvedValueOnce({
+          calendars: names.map((n) => ({ ...MAILBOX_WORK, calendarId: `mailbox/${n}` })),
+          unavailable: [],
+        });
+        let running = 0;
+        const read = detailLevel === "full" ? mockService.listEventsFull : mockService.listEvents;
+        read.mockImplementation(async (id: string) => {
+          running++;
+          const refused = running > 2;
+          await new Promise((resolve) => setTimeout(resolve, 1));
+          running--;
+          if (refused)
+            throw new ConnectionError("Collection query failed: 429 Too Many Requests. ");
+          return [{ uid: id, calendarId: id }];
+        });
+        const result = await handleCalendarTool(
+          "list_events",
+          { start: "2026-03-01", end: "2026-03-31", detailLevel },
+          mockService as any,
+        );
+        read.mockReset();
+        expect(result.isError).toBeFalsy();
+        expect(result.structuredContent.events.map((e: any) => e.uid)).toEqual(
+          names.map((n) => `mailbox/${n}`),
+        );
+      },
+    );
+
+    it("list_events still fails on any other error, asking each calendar once", async () => {
+      mockService.listEvents.mockRejectedValue(new Error("Collection query failed: 500 Oops. "));
+      const result = await handleCalendarTool(
+        "list_events",
+        { start: "2026-03-01", end: "2026-03-31", calendars: ["m/a", "m/b"] },
+        mockService as any,
+      );
+      expect(result.isError).toBe(true);
+      expect(mockService.listEvents).toHaveBeenCalledTimes(2);
+      mockService.listEvents.mockReset();
+    });
+
     it("search_events and get_today_events report the skipped provider too", async () => {
       nextcloudDown();
       mockService.listEvents.mockResolvedValue([]);
