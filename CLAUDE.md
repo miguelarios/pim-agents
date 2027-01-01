@@ -27,6 +27,7 @@ Monorepo with 4 packages:
 
 - MCP-first: each server uses `@modelcontextprotocol/server` v2 (`McpServer`, served by `serve` from `@miguelarios/pim-core/mcp`) and speaks protocol revision `2026-07-28`, while still serving 2025-era clients from the same tool definitions
 - Transport is chosen at startup by `PIM_MCP_TRANSPORT`: stdio (default) or Streamable HTTP. `createServer` in each `main.ts` is a factory that the HTTP transport calls once per request (2026-07-28) or once per session (2025-era), so it only builds an `McpServer` around services created once in `startServer`. It must not open connections or install process handlers
+- HTTP has optional GitHub sign-in (`packages/core/src/mcp/oauth.ts`, `docs/oauth.md`), turned on by environment variables and applied by `serve`. Tool code never sees it. It keeps no state on disk: everything handed out is sealed with `PIM_MCP_OAUTH_SECRET`
 - Tools are declared as `ToolDef[]` arrays and registered via `registerTools` from `@miguelarios/pim-core/mcp` — that subpath is the shared MCP facade (schemas, result helpers, error mapping, confirmation gate)
 - Input schemas are hand-written JSON Schema wrapped with `fromJsonSchema`; output schemas are valibot, converted with `@valibot/to-json-schema`
 - Irreversible operations gate on `confirmDestructive` (yes/no) or `chooseDestructive` (pick one of several ways to proceed, plus Cancel), which use the spec's multi round-trip request pattern (`PIM_MCP_CONFIRM=off` bypasses them; `chooseDestructive` then takes its default)

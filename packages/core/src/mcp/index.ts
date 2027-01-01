@@ -478,3 +478,12 @@ export {
   serve,
   serveHttp,
 } from "./http.js";
+
+export {
+  type OAuthConfig,
+  type OAuthGate,
+  type OAuthGateOptions,
+  GITHUB_CALLBACK_PATH,
+  createOAuthGate,
+  loadOAuthConfig,
+} from "./oauth.js";

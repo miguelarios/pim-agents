@@ -46,7 +46,7 @@ Optional env vars:
 
 ## Over HTTP and in Docker
 
-Set `PIM_MCP_TRANSPORT=http` to serve Streamable HTTP at `/mcp` instead of stdio — for a client that connects by URL, or a server in a container. `PIM_MCP_HTTP_HOST` (default `127.0.0.1`) and `PIM_MCP_HTTP_PORT` (default `3000`) set where it listens, and `GET /healthz` answers `ok` for health checks. **The HTTP server does no authentication**: keep it on loopback or a private network, and put an OAuth proxy in front before exposing it further.
+Set `PIM_MCP_TRANSPORT=http` to serve Streamable HTTP at `/mcp` instead of stdio — for a client that connects by URL, or a server in a container. `PIM_MCP_HTTP_HOST` (default `127.0.0.1`) and `PIM_MCP_HTTP_PORT` (default `3000`) set where it listens, and `GET /healthz` answers `ok` for health checks. **The HTTP server does no authentication by default**: keep it on loopback or a private network, or turn on [GitHub sign-in](https://github.com/miguelarios/pim-agents/blob/main/docs/oauth.md) before exposing it further.
 
 ```bash
 docker run -d --name cal-mcp --restart unless-stopped --user node \
