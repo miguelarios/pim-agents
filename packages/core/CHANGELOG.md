@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.4.0 (2027-01-01)
+
+- **GitHub sign-in for the HTTP transport** (#247, #248). Set five `PIM_MCP_*` variables and the server requires OAuth sign-in from the GitHub accounts you list. Off by default, and stdio is unaffected. See [docs/oauth.md](../../docs/oauth.md).
+- **A refused request with a large body no longer hangs the next request on the same connection** (#248).
+- **New `davFetch`** (#239, #250): `fetch` for CalDAV and CardDAV that keeps the connection open after a `REPORT`.
+- **New `CONTACT_PROPERTIES`** (#230, #251): the vCard properties `parseVCard` reads into fields, for asking a server for just those.
+
 ## 2.3.1 (2026-12-25)
 
 - **Times are formatted about ten times faster** (#236, #237). The date formatter for each time zone is built once instead of for every time shown. Showing 1,000 events takes 24 ms instead of 231 ms, and uses far less memory. The output is the same.

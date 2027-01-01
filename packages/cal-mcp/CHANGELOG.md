@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.3.0 (2027-01-01)
+
+- **Optional GitHub sign-in over HTTP** (#247, #248), so the server can be put on a public URL. Off by default. See [docs/oauth.md](../../docs/oauth.md).
+- **`list_events`, `search_events` and `get_today_events` work on a server that refuses many requests at once** (#241, #249). The refused calendars are read again one at a time, as `get_free_busy` already did.
+- **Calendar queries reuse the open connection** (#239, #250) instead of opening a new one each, which saves about two round trips per query to a distant server. A query that finds its connection just closed is sent once more; nothing that writes ever is.
+- Requires `@miguelarios/pim-core` 2.4.0.
+
 ## 4.2.0 (2026-12-25)
 
 - **`delete_event` says who else hears about it** (#198, #206). Deleting your copy of someone else's invitation usually tells the organizer that you declined, and deleting an event you organized usually sends the other attendees a cancellation. The question now says so before you answer.
