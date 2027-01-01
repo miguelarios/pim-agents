@@ -40,7 +40,7 @@ import type {
   ReachableCalendars,
   UnavailableProvider,
 } from "../providers/types.js";
-import { mapInOrder } from "./concurrency.js";
+import { TOO_MANY, TooManyRequests, isTooMany, mapInOrder } from "./concurrency.js";
 import {
   type CalendarSharing,
   SHARING_PROPFIND_BODY,
@@ -248,16 +248,6 @@ const CALENDAR_LIST_PROJECTION = {
  * calendar at once, so this asks no more of a server than that does.
  */
 const CALENDARS_AT_ONCE = 3;
-
-/** The statuses of a server refusing a request because of how many it is getting. */
-const TOO_MANY = new Set([429, 503]);
-
-/** Such a refusal where the caller would otherwise carry on without an answer. */
-class TooManyRequests extends Error {}
-
-const isTooMany = (error: unknown): boolean =>
-  error instanceof TooManyRequests ||
-  /^[\w ]+ failed: (?:\w+ returned )?(?:429|503)\b/.test(asError(error).message);
 
 /** Events asked for in one multiget, so that a large import stays in answerable pieces. */
 const EVENTS_PER_READ = 50;

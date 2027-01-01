@@ -49,6 +49,7 @@ import { allDayDate, isDateOnly } from "../localDate.js";
 import type { IcsCalendarBackend } from "../providers/CalendarBackend.js";
 import type { EventFull, EventSummary, UnavailableProvider } from "../providers/types.js";
 import { drainDebugTimings } from "../services/CalDavService.js";
+import { isTooMany, mapInOrder } from "../services/concurrency.js";
 import {
   batchCreateSchema,
   calendarListSchema,
@@ -156,10 +157,12 @@ async function fetchEvents(
   }
   const range: [start: string, end: string, mentioning?: string] =
     mentioning === undefined ? [start, end] : [start, end, mentioning];
-  const results = await Promise.all(
-    calendarIds.map((id) =>
-      full ? service.listEventsFull(id, ...range) : service.listEvents(id, ...range),
-    ),
+  // All at once, unless the server turns some away for that: see mapInOrder.
+  const results = await mapInOrder<string, Array<EventSummary | EventFull>>(
+    calendarIds,
+    calendarIds.length,
+    (id) => (full ? service.listEventsFull(id, ...range) : service.listEvents(id, ...range)),
+    isTooMany,
   );
   return { events: results.flat(), unavailable };
 }
