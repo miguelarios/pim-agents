@@ -29,6 +29,8 @@ export {
   propstatStatusLines,
 } from "./dav.js";
 
+export { davFetch } from "./davFetch.js";
+
 export {
   type Contact,
   type TypedValue,
