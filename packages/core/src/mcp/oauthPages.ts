@@ -53,12 +53,14 @@ export function consentPage(options: {
   const destination = loopback
     ? `an app on this computer (<strong>${escapeHtml(redirectUri.host)}</strong>). Continue only if you just started connecting one.`
     : `<strong>${escapeHtml(redirectUri.host)}</strong>.`;
+  // A CSP source cannot be an IPv6 address, so that one is allowed by scheme.
+  const returnsTo = redirectUri.hostname.startsWith("[") ? "http:" : redirectUri.origin;
   return page(
     200,
     `Connect to ${serverName}?`,
     `<p>An app calling itself <strong>${escapeHtml(clientName)}</strong> wants to use this server. Access goes to ${destination}</p>
 <form method="post" action="${escapeHtml(action)}"><input type="hidden" name="request" value="${escapeHtml(request)}"><button type="submit">Continue with GitHub</button></form>
 <p class="note">GitHub only confirms who you are. If you did not start this, close the page.</p>`,
-    `'self' https://github.com ${redirectUri.origin}`,
+    `'self' https://github.com ${returnsTo}`,
   );
 }

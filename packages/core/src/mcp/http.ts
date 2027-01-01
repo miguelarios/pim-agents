@@ -12,6 +12,7 @@ import {
 } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { ConfigurationError } from "../errors.js";
+import { readBody } from "./body.js";
 import { type OAuthGate, createOAuthGate, loadOAuthConfig } from "./oauth.js";
 
 /**
@@ -301,7 +302,11 @@ export async function serveHttp(
     }
     handler
       .fetch(request)
-      .then((response) => writeWebResponse(response, res))
+      .then((response) => {
+        // Refused before anyone looked at the body: read it out, see readBody.
+        if (!request.bodyUsed) readBody(request, 0).catch(() => {});
+        return writeWebResponse(response, res);
+      })
       .catch((error) => {
         options.onerror?.(error as Error);
         if (!res.headersSent) res.writeHead(500);

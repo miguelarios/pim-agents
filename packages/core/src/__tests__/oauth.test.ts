@@ -4,6 +4,7 @@
  * the flow is built against are each tried below.
  */
 import { createHash, randomBytes } from "node:crypto";
+import { Agent, request as httpRequest } from "node:http";
 import {
   Client,
   type OAuthClientProvider,
@@ -336,6 +337,29 @@ describe("the MCP endpoint", () => {
     expect(await ping(theirs.body.access_token)).toBe(404);
     expect(await ping(mine.body.access_token)).toBe(200);
   });
+});
+
+describe("a refused request with a large body", () => {
+  it.each(["/mcp", "/token", "/register", "/authorize", "/nope"])(
+    "leaves the connection usable on %s",
+    async (path) => {
+      const { base } = await start();
+      const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+      const send = (to: string, method: string, body = "") =>
+        new Promise<{ status?: number; reused: boolean }>((resolve, reject) => {
+          const req = httpRequest(`${base}${to}`, { agent, method }, (res) => {
+            res.resume();
+            res.on("end", () => resolve({ status: res.statusCode, reused: req.reusedSocket }));
+          });
+          req.on("error", reject);
+          req.setTimeout(2000, () => req.destroy(new Error("hung")));
+          req.end(body);
+        });
+      expect((await send(path, "POST", "x".repeat(500_000))).status).toBeGreaterThanOrEqual(400);
+      expect(await send("/healthz", "GET")).toEqual({ status: 200, reused: true });
+      agent.destroy();
+    },
+  );
 });
 
 describe("who gets in", () => {

@@ -9,6 +9,7 @@ import {
   requireBearerAuth,
 } from "@modelcontextprotocol/server";
 import { ConfigurationError } from "../errors.js";
+import { readBody } from "./body.js";
 import { consentPage, messagePage } from "./oauthPages.js";
 import { Sealer } from "./sealed.js";
 
@@ -247,19 +248,6 @@ function redirect(location: string, headers: Record<string, string> = {}): Respo
   });
 }
 
-/** The body as text, or `undefined` once it passes the limit. These routes take anyone's requests. */
-async function readBody(request: Request): Promise<string | undefined> {
-  if (!request.body) return "";
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for await (const chunk of request.body as unknown as AsyncIterable<Uint8Array>) {
-    size += chunk.byteLength;
-    if (size > MAX_BODY_BYTES) return undefined;
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks).toString("utf8");
-}
-
 /** Ids that stop mattering at a known time. */
 class ExpiringIds {
   private readonly entries = new Map<string, { at: number; until: number }>();
@@ -351,7 +339,7 @@ export function createOAuthGate(config: OAuthConfig, options: OAuthGateOptions):
   };
 
   const register = async (request: Request): Promise<Response> => {
-    const body = await readBody(request);
+    const body = await readBody(request, MAX_BODY_BYTES);
     if (body === undefined) return oauthFailure("invalid_client_metadata", "Too large.", 413);
     let input: { redirect_uris?: unknown; client_name?: unknown } | null;
     try {
@@ -472,7 +460,7 @@ export function createOAuthGate(config: OAuthConfig, options: OAuthGateOptions):
     );
 
   const continueToGitHub = async (request: Request): Promise<Response> => {
-    const form = new URLSearchParams((await readBody(request)) ?? "");
+    const form = new URLSearchParams((await readBody(request, MAX_BODY_BYTES)) ?? "");
     const signIn = open<SignIn>("consent", form.get("request"));
     if (!signIn || !isSameBrowser(request, signIn)) return expired();
 
@@ -616,7 +604,7 @@ export function createOAuthGate(config: OAuthConfig, options: OAuthGateOptions):
   };
 
   const token = async (request: Request): Promise<Response> => {
-    const body = await readBody(request);
+    const body = await readBody(request, MAX_BODY_BYTES);
     if (body === undefined) return oauthFailure("invalid_request", "Too large.", 413);
     const params = new URLSearchParams(body);
 
