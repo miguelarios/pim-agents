@@ -9,6 +9,7 @@ import {
   ValidationError,
   buildVCard,
   checkDavCollectionResponse,
+  davFetch,
   isGroup,
   parseVCard,
   toPimError,
@@ -328,6 +329,7 @@ export class CardDavService implements ContactsBackend {
         },
         authMethod: "Basic",
         defaultAccountType: "carddav",
+        fetch: davFetch,
       });
       await client.login();
       this.client = client;

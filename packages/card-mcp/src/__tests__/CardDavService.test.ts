@@ -1,3 +1,4 @@
+import { davFetch } from "@miguelarios/pim-core";
 import * as v from "valibot";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CardDavService } from "../services/CardDavService.js";
@@ -69,6 +70,7 @@ describe("CardDavService", () => {
         credentials: { username: "miguel", password: "secret" },
         authMethod: "Basic",
         defaultAccountType: "carddav",
+        fetch: davFetch,
       });
     });
   });

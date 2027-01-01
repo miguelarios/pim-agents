@@ -7,6 +7,7 @@ import {
   PimError,
   ValidationError,
   checkDavCollectionResponse,
+  davFetch,
   formatInTimezone,
   getLocalDateParts,
   getTimezone,
@@ -81,7 +82,7 @@ export type {
 const withoutReportSets: typeof fetch = async (input, init) =>
   typeof init?.body === "string" && init.body.includes("supported-report-set")
     ? new Response(null)
-    : fetch(input, init);
+    : davFetch(input, init);
 
 function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
@@ -408,6 +409,7 @@ export class CalDavService implements IcsCalendarBackend {
       },
       authMethod: "Basic",
       defaultAccountType: "caldav",
+      fetch: davFetch,
     });
   }
 
@@ -1911,7 +1913,7 @@ export class CalDavService implements IcsCalendarBackend {
       `</C:free-busy-query>`,
     ].join("\n");
     try {
-      const response = await fetch(new URL(calendarUrl, account.url).toString(), {
+      const response = await davFetch(new URL(calendarUrl, account.url).toString(), {
         method: "REPORT",
         headers: {
           Authorization: `Basic ${Buffer.from(`${account.username}:${account.password}`).toString("base64")}`,
